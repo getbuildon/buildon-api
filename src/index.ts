@@ -49,7 +49,7 @@ import {
   guardarRubros,
   leerConfiguracion,
 } from "./rutas/configuracion";
-import { cuerpoDePortal, guardarPortal, leerPortal } from "./rutas/portal";
+import { cuerpoDePortal, guardarPortal, leerMiUnidad, leerPortal } from "./rutas/portal";
 import {
   crearObra,
   cuerpoDeBorrador,
@@ -375,6 +375,12 @@ app.get("/obras/:id/portal", async (c) => {
 app.post("/obras/:id/portal", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
   return c.json(await guardarPortal(db, obra.id, await cuerpoValidado(c, cuerpoDePortal)));
+});
+
+/** «Mi Unidad»: el portal del cliente. */
+app.get("/obras/:id/mi-unidad", async (c) => {
+  const { db, obra, sesion } = await obraConPermiso(c, "clientPortal");
+  return conVersion(c, await leerMiUnidad(db, obra.id, sesion.userId, obra.acceso.unidades));
 });
 
 /* ------------------------------------------------------------------ Crear obra */

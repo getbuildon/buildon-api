@@ -50,6 +50,79 @@ function etiquetaDelPiso(piso: { name: string; identifier: string | null }): str
   return partes.map((p) => (/^\d+$/.test(p) ? p : (p[0]?.toUpperCase() ?? ""))).join("");
 }
 
+const COLUMNAS_DE_UNIDAD = "id, code, name, unit_type, room_count, square_meters, render_url, sort_order, floor:project_floors(name, identifier)";
+
+type FilaDeUnidadDelPortal = {
+  id: string;
+  code: string | null;
+  name: string | null;
+  unit_type: string | null;
+  room_count: number | null;
+  square_meters: number | string | null;
+  render_url: string | null;
+  floor: { name: string; identifier: string | null } | { name: string; identifier: string | null }[] | null;
+};
+
+function unidadDelPortal(u: FilaDeUnidadDelPortal) {
+  const piso = una(u.floor);
+  return {
+    id: u.id,
+    code: u.code?.trim() || "Sin código",
+    name: u.name,
+    unitType: u.unit_type,
+    roomCount: u.room_count,
+    squareMeters: u.square_meters == null || !Number.isFinite(Number(u.square_meters)) ? null : Number(u.square_meters),
+    renderUrl: u.render_url,
+    floorLabel: piso ? etiquetaDelPiso(piso) : null,
+  };
+}
+
+function saludoPara(perfil: { first_name: string | null; last_name: string | null; email: string | null } | null): string {
+  const nombre = perfil?.first_name?.trim() ?? "";
+  const completo = [nombre, perfil?.last_name?.trim() ?? ""].filter(Boolean).join(" ") || nombreDesdeMail(perfil?.email ?? "");
+  return nombre || completo.split(" ")[0] || "Cliente";
+}
+
+/** El clima de la obra según su ciudad o su dirección. */
+function climaDe(p: { location: string | null; weather_city: string | null; companies: unknown } | null) {
+  const empresa = una(p?.companies as { country: string | null } | { country: string | null }[] | null);
+  return fetchProjectWeather({ location: resolveWeatherLocation(p?.weather_city, p?.location), country: empresa?.country ?? null });
+}
+
+/** Espejo de getMiUnidadPageData: lo que ve el cliente. `delAcceso`: las unidades de su acceso (null = todas). */
+export async function leerMiUnidad(db: SupabaseClient, obra: string, userId: string, delAcceso: string[] | null) {
+  const [contenido, perfil, proyecto, propias] = await Promise.all([
+    leerContenido(db, obra),
+    db.from("profiles").select("first_name, last_name, email").eq("id", userId).maybeSingle(),
+    db.from("projects").select("name, location, weather_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
+    db
+      .from("unit_clients")
+      .select("unit_id, unit:project_units!inner ( project_id )")
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .eq("unit.project_id", obra),
+  ]);
+  if (perfil.error || proyecto.error || propias.error) throw base("leer tu unidad");
+  const p = proyecto.data;
+  const ids = (propias.data ?? []).length > 0 ? (propias.data ?? []).map((f) => f.unit_id as string) : (delAcceso ?? []);
+  const [weather, unidades] = await Promise.all([
+    climaDe(p),
+    ids.length > 0
+      ? db.from("project_units").select(COLUMNAS_DE_UNIDAD).eq("project_id", obra).in("id", ids).order("sort_order")
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (unidades.error) throw base("leer tu unidad");
+  return {
+    ...contenido,
+    projectName: p?.name?.trim() || "Proyecto",
+    projectLocation: p?.location?.trim() ?? "",
+    projectEndDate: p?.end_date ?? null,
+    weather,
+    units: ((unidades.data ?? []) as FilaDeUnidadDelPortal[]).map(unidadDelPortal),
+    greetingName: saludoPara(perfil.data),
+  };
+}
+
 /** Espejo de getPortalClientesPageData. */
 export async function leerPortal(db: SupabaseClient, obra: string, userId: string) {
   const [data, perfil, proyecto, unidades] = await Promise.all([
@@ -58,39 +131,24 @@ export async function leerPortal(db: SupabaseClient, obra: string, userId: strin
     db.from("projects").select("name, location, weather_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
     db
       .from("project_units")
-      .select("id, code, name, unit_type, room_count, square_meters, render_url, sort_order, floor:project_floors(name, identifier)")
+      .select(COLUMNAS_DE_UNIDAD)
       .eq("project_id", obra)
       .order("sort_order")
       .limit(4),
   ]);
   if (perfil.error || proyecto.error || unidades.error) throw base("leer el portal");
 
-  const nombre = perfil.data?.first_name?.trim() ?? "";
-  const completo = [nombre, perfil.data?.last_name?.trim() ?? ""].filter(Boolean).join(" ") || nombreDesdeMail(perfil.data?.email ?? "");
   const p = proyecto.data;
-  const empresa = una(p?.companies as { country: string | null } | { country: string | null }[] | null);
-  const weather = await fetchProjectWeather({ location: resolveWeatherLocation(p?.weather_city, p?.location), country: empresa?.country ?? null });
+  const weather = await climaDe(p);
 
   return {
     data,
     previewContext: {
-      greetingName: nombre || completo.split(" ")[0] || "Cliente",
+      greetingName: saludoPara(perfil.data),
       projectName: p?.name?.trim() || "Proyecto",
       projectEndDate: p?.end_date ?? null,
       weather,
-      units: (unidades.data ?? []).map((u) => {
-        const piso = una(u.floor as { name: string; identifier: string | null } | { name: string; identifier: string | null }[] | null);
-        return {
-          id: u.id,
-          code: u.code?.trim() || "Sin código",
-          name: u.name,
-          unitType: u.unit_type,
-          roomCount: u.room_count,
-          squareMeters: u.square_meters == null || !Number.isFinite(Number(u.square_meters)) ? null : Number(u.square_meters),
-          renderUrl: u.render_url,
-          floorLabel: piso ? etiquetaDelPiso(piso) : null,
-        };
-      }),
+      units: ((unidades.data ?? []) as FilaDeUnidadDelPortal[]).map(unidadDelPortal),
     },
   };
 }
