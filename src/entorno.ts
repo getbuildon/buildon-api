@@ -2,7 +2,7 @@
 export type Entorno = {
   /** `local`, `test` o `produccion`. */
   BUILDON_ENV?: string;
-  /** Dirección de la app de este ambiente (CORS). */
+  /** Dirección de la app de este ambiente (CORS, links de las invitaciones y logo de los correos). */
   APP_PUBLIC_URL?: string;
   SUPABASE_URL: string;
   /** Clave pública: con el token de la persona, la base aplica la RLS por rol. */
@@ -11,6 +11,12 @@ export type Entorno = {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   /** Mails que ven el acceso al backoffice, separados por coma (igual que en la app). */
   BACKOFFICE_ALLOWED_EMAILS?: string;
+  /** Clave de Resend para mandar correos (invitaciones, pedidos de mejora de plan). Secreto. */
+  RESEND_API_KEY?: string;
+  /** Remitente de los correos; si no está, «BuildOn <noreply@getbuildon.com>» (igual que en la app). */
+  RESEND_FROM_EMAIL?: string;
+  /** A quién le llegan los pedidos de mejora de plan, separados por coma (igual que en la app). */
+  LANDING_LEAD_NOTIFICATION_EMAILS?: string;
   /** Un dato por pedido: ruta, estado, ms. */
   METRICAS?: AnalyticsEngineDataset;
   /** Límite por IP de las rutas sin sesión. */

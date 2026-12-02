@@ -2,3 +2,9 @@
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
+BACKOFFICE_ALLOWED_EMAILS=
+# Correos (invitaciones a la obra y pedidos de mejora de plan). Mismos nombres que en la app.
+RESEND_API_KEY=
+# Opcional: si no está, se usa «BuildOn <noreply@getbuildon.com>».
+RESEND_FROM_EMAIL=
+LANDING_LEAD_NOTIFICATION_EMAILS=

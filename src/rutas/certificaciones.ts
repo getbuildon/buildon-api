@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { ApiError } from "../error";
+import { asignacionesDeLaObra, porIds, ultimosAvances } from "../paginado";
 
 /**
  * Certificaciones: espejo de getCertificacionesData y certifyProgressEntries de la app
@@ -34,14 +35,14 @@ export async function leerCertificaciones(db: SupabaseClient, servicio: Supabase
   const [pisos, unidades, asignaciones, grupos, avances] = await Promise.all([
     db.from("project_floors").select("id, name, identifier, sort_order").eq("project_id", obra).order("sort_order"),
     db.from("project_units").select("id, floor_id, code, sort_order").eq("project_id", obra).order("sort_order"),
-    db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra),
+    asignacionesDeLaObra(db, obra),
     db.from("rubro_groups").select("id, sort_order, rubros (id, name, sort_order, rubro_tasks (id, name, sort_order))").eq("project_id", obra).order("sort_order"),
-    db.rpc("latest_progress_entries", { p_project_id: obra, p_statuses: ["submitted", "approved"] }),
+    ultimosAvances(db, { p_project_id: obra, p_statuses: ["submitted", "approved"] }),
   ]);
-  if (pisos.error || unidades.error || asignaciones.error || grupos.error || avances.error) {
+  if (pisos.error || unidades.error || grupos.error) {
     throw new ApiError(502, "base", "No pudimos leer las certificaciones. Probá de nuevo.");
   }
-  const filas = ((avances.data ?? []) as Record<string, unknown>[]).map((a) => ({
+  const filas = avances.map((a) => ({
     id: a.id as string,
     unit_id: a.unit_id as string | null,
     floor_id: a.floor_id as string | null,
@@ -54,19 +55,21 @@ export async function leerCertificaciones(db: SupabaseClient, servicio: Supabase
     created_at: a.created_at as string,
   }));
   const certificados = filas.filter((f) => f.status === "approved").map((f) => f.id);
-  const validaciones = certificados.length
-    ? await db
+  type Validacion = { progress_entry_id: string; validated_at: string; validated_by: string; comment: string | null };
+  const filasDeValidaciones = await porIds<Validacion>(
+    certificados,
+    (ids) =>
+      db
         .from("progress_validations")
         .select("progress_entry_id, validated_at, validated_by, comment")
-        .in("progress_entry_id", certificados)
+        .in("progress_entry_id", ids)
         .eq("decision", "approved")
-        .order("validated_at", { ascending: false })
-    : { data: [], error: null };
-  if (validaciones.error) throw new ApiError(502, "base", "No pudimos leer las certificaciones. Probá de nuevo.");
-  const filasDeValidaciones = (validaciones.data ?? []) as { validated_by: string }[];
+        .order("validated_at", { ascending: false }),
+    "las certificaciones",
+  );
 
   const asignacionesPorUnidad: Record<string, string[]> = {};
-  for (const a of (asignaciones.data ?? []) as { unit_id: string; rubro_task_id: string }[]) {
+  for (const a of asignaciones) {
     (asignacionesPorUnidad[a.unit_id] ??= []).push(a.rubro_task_id);
   }
   return {
@@ -75,7 +78,7 @@ export async function leerCertificaciones(db: SupabaseClient, servicio: Supabase
     grupos: grupos.data ?? [],
     asignaciones: asignacionesPorUnidad,
     avances: filas,
-    validaciones: validaciones.data ?? [],
+    validaciones: filasDeValidaciones,
     nombres: await nombresDeLaObra(servicio, obra, [...filas.map((f) => f.created_by), ...filasDeValidaciones.map((v) => v.validated_by)]),
     puedeCertificar,
   };

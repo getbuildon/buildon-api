@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { ApiError } from "../error";
+import { asignacionesDeLaObra } from "../paginado";
 
 /**
  * Cargar avance: espejo de saveCargarAvance y registerProgressAttachments de la app
@@ -95,7 +96,7 @@ export async function guardarAvance(
     db.from("rubros").select("id").eq("id", cuerpo.rubroId).eq("project_id", obra).maybeSingle(),
     db.from("rubro_tasks").select("id, rubro_id").eq("project_id", obra).in("id", tareasPedidas),
     db.from("project_units").select("id, floor_id").eq("project_id", obra).in("id", unidadesPedidas),
-    db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra),
+    asignacionesDeLaObra(db, obra),
     db
       .from("progress_entries")
       .select("id, unit_id, task_id, status, progress_state, created_at")
@@ -104,7 +105,7 @@ export async function guardarAvance(
       .in("task_id", tareasPedidas)
       .order("created_at", { ascending: false }),
   ]);
-  if (rubro.error || tareas.error || unidades.error || asignaciones.error || previos.error) {
+  if (rubro.error || tareas.error || unidades.error || previos.error) {
     throw new ApiError(502, "base", "No pudimos guardar el avance. Probá de nuevo.");
   }
   if (!rubro.data) throw falla("Rubro no encontrado.");
@@ -117,7 +118,7 @@ export async function guardarAvance(
   if (filasDeUnidades.some((u) => u.floor_id !== cuerpo.pisoId)) throw falla("Las unidades deben pertenecer al nivel seleccionado.");
 
   const asignadas = new Map<string, Set<string>>();
-  for (const a of asignaciones.data ?? []) {
+  for (const a of asignaciones) {
     const set = asignadas.get(a.unit_id as string) ?? new Set<string>();
     set.add(a.rubro_task_id as string);
     asignadas.set(a.unit_id as string, set);
@@ -241,16 +242,16 @@ export async function cambiarEstado(
 
   const [ultimo, asignaciones] = await Promise.all([
     db.rpc("latest_progress_entries", { p_project_id: obra, p_unit_id: e.unit_id }),
-    db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra),
+    asignacionesDeLaObra(db, obra),
   ]);
-  if (ultimo.error || asignaciones.error) throw new ApiError(502, "base", "No pudimos guardar el cambio. Probá de nuevo.");
+  if (ultimo.error) throw new ApiError(502, "base", "No pudimos guardar el cambio. Probá de nuevo.");
   const certificada = ((ultimo.data ?? []) as { task_id: string; status: string }[]).some(
     (a) => a.task_id === e.task_id && a.status === "approved",
   );
   if (certificada && !acceso.puedeCertificar) {
     throw new ApiError(403, "certificada", "No tenés permiso para cambiar el estado de una tarea certificada.");
   }
-  const filas = (asignaciones.data ?? []) as { unit_id: string; rubro_task_id: string }[];
+  const filas = asignaciones;
   if (filas.length > 0 && !filas.some((a) => a.unit_id === e.unit_id && a.rubro_task_id === e.task_id)) {
     throw falla("La tarea no está asignada a esta unidad.");
   }

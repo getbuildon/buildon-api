@@ -11,6 +11,55 @@ import { cuerpoDeCambio, leerDetalleDeAvance } from "./rutas/detalle";
 import { certificar, cuerpoDeCertificacion, leerCertificaciones } from "./rutas/certificaciones";
 import { horaDeCarga } from "./rutas/avances";
 import { leerDetalleDeUnidad } from "./rutas/unidad";
+import { crearEmpresa, cuerpoDeEmpresaNueva, cuerpoDeInformacion, cuerpoDePerfil, guardarInformacion, guardarPerfil, leerEmpresa, leerPerfil } from "./rutas/empresa";
+import {
+  agregarAlEquipo,
+  cuerpoDeCambioDeMiembro,
+  cuerpoDeMiembroNuevo,
+  cuerpoDePedidoDeMejora,
+  editarMiembro,
+  enlaceDeInvitacion,
+  leerCuposDelEquipo,
+  leerEquipo,
+  pedirMejoraDePlan,
+  quitarDelEquipo,
+  reenviarInvitacion,
+  revocarInvitacionDelEquipo,
+  type ContextoDeObra,
+} from "./rutas/equipo";
+import {
+  cuerpoDeCliente,
+  cuerpoDeInvitacionDeCliente,
+  editarCliente,
+  editarInvitacionDeCliente,
+  invitarCliente,
+  leerClientes,
+  leerCuposDeClientes,
+  quitarCliente,
+  revocarInvitacionDeCliente,
+} from "./rutas/clientes";
+import {
+  cuerpoDeAsignaciones,
+  cuerpoDeDatosBasicos,
+  cuerpoDeEstructura,
+  cuerpoDeRubros,
+  guardarAsignaciones,
+  guardarDatosBasicos,
+  guardarEstructura,
+  guardarRubros,
+  leerConfiguracion,
+} from "./rutas/configuracion";
+import { cuerpoDePortal, guardarPortal, leerPortal } from "./rutas/portal";
+import {
+  crearObra,
+  cuerpoDeBorrador,
+  cuerpoDeObraNueva,
+  guardarBorrador,
+  leerBorrador,
+  personasDeLaEmpresa,
+  superficieDelBorrador,
+  type ContextoDePersona,
+} from "./rutas/obraNueva";
 import type { Permiso } from "./permisos";
 import { clienteDePersona, clienteDeServicio, sesionDe } from "./supabase";
 
@@ -54,17 +103,41 @@ app.get("/inicio/progreso", async (c) => {
  * lectura que el inicio: qué tipo de usuario es y qué puede ver. Sin acceso: 404 (no se
  * dice si la obra existe).
  */
-async function obraConPermiso(c: Context<{ Bindings: Entorno }>, permiso: Permiso | Permiso[] | null) {
+async function obraConPermiso(
+  c: Context<{ Bindings: Entorno }>,
+  permiso: Permiso | Permiso[] | null,
+  /** Si se da: con acceso a la obra pero sin el permiso, 403 con este mensaje (en vez de 404). */
+  mensajeSinPermiso?: string,
+) {
   const sesion = await sesionDe(c.env, c.req.raw);
   const db = clienteDePersona(c.env, sesion.token);
   const obraId = c.req.param("id") ?? "";
   // Solo el acceso a esta obra: una tanda de consultas en paralelo.
   const obra = await accesoAObra(db, sesion.userId, obraId);
   const pedidos = permiso === null ? [] : Array.isArray(permiso) ? permiso : [permiso];
-  if (!obra || (pedidos.length > 0 && !pedidos.some((p) => obra.acceso.permisos[p] === true))) {
+  const conPermiso = (o: NonNullable<typeof obra>) => pedidos.length === 0 || pedidos.some((p) => o.acceso.permisos[p] === true);
+  if (obra && !conPermiso(obra) && mensajeSinPermiso) throw new ApiError(403, "sin_permiso", mensajeSinPermiso);
+  if (!obra || !conPermiso(obra)) {
     throw new ApiError(404, "sin_acceso", "No encontramos esa obra o no tenés acceso a esta sección.");
   }
   return { db, obra, sesion };
+}
+
+/** Mismo texto que checkProjectPermission de la app. */
+const SIN_PERMISO_PARA_ESTO = "No tenés permiso para realizar esta acción.";
+
+/** Equipo y Clientes: la obra con ese permiso y los dos clientes (persona y servicio). */
+async function contextoDeObra(c: Context<{ Bindings: Entorno }>, permiso: Permiso, mensajeSinPermiso?: string): Promise<ContextoDeObra> {
+  const { db, obra, sesion } = await obraConPermiso(c, permiso, mensajeSinPermiso);
+  return { db, servicio: clienteDeServicio(c.env), env: c.env, obra: obra.id, userId: sesion.userId, email: sesion.email };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Un id de la ruta; si no tiene forma de id, 404 con el mensaje de la app. */
+function idDeRuta(c: Context<{ Bindings: Entorno }>, nombre: string, noExiste: string): string {
+  const id = c.req.param(nombre) ?? "";
+  if (!UUID.test(id)) throw new ApiError(404, "no_existe", noExiste);
+  return id;
 }
 
 /** El cuerpo JSON validado; si no cumple, 400 con un mensaje claro. */
@@ -133,6 +206,207 @@ app.post("/obras/:id/certificaciones", async (c) => {
 app.get("/obras/:id/unidades/:unidad", async (c) => {
   const { db, obra } = await obraConPermiso(c, null);
   return conVersion(c, await leerDetalleDeUnidad(db, clienteDeServicio(c.env), obra.id, c.req.param("unidad"), obra.acceso));
+});
+
+/** Mi Perfil (con tu rol en la obra, si se pide). */
+app.get("/perfil", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  return conVersion(c, await leerPerfil(clienteDePersona(c.env, sesion.token), sesion.userId, c.req.query("obra") ?? null));
+});
+
+app.post("/perfil", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDePerfil);
+  return c.json(await guardarPerfil(clienteDePersona(c.env, sesion.token), sesion.userId, cuerpo));
+});
+
+/** El área de la empresa: datos, tu rol, suscripciones y miembros. */
+app.get("/empresas/:id", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  return conVersion(c, await leerEmpresa(clienteDePersona(c.env, sesion.token), sesion.userId, c.req.param("id")));
+});
+
+app.post("/empresas/:id/informacion", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeInformacion);
+  return c.json(await guardarInformacion(clienteDePersona(c.env, sesion.token), sesion.userId, c.req.param("id"), cuerpo));
+});
+
+app.post("/empresas", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeEmpresaNueva);
+  return c.json(await crearEmpresa(clienteDePersona(c.env, sesion.token), cuerpo));
+});
+
+/* ------------------------------------------------------------------ Equipo de la obra */
+// Espejo de app/project/[projectId]/equipo/actions.ts. Leer: quien ve el Dashboard (igual
+// que la sección «equipo» de la app); sumar e invitar: addUsers; editar y quitar: editPermissions.
+
+app.get("/obras/:id/equipo", async (c) => {
+  return conVersion(c, await leerEquipo(await contextoDeObra(c, "viewDashboard")));
+});
+
+app.get("/obras/:id/equipo/cupos", async (c) => {
+  const ctx = await contextoDeObra(c, "viewDashboard");
+  return conVersion(c, { seatSummary: await leerCuposDelEquipo(ctx.db, ctx.obra) });
+});
+
+app.post("/obras/:id/equipo", async (c) => {
+  const ctx = await contextoDeObra(c, "addUsers", SIN_PERMISO_PARA_ESTO);
+  return c.json(await agregarAlEquipo(ctx, await cuerpoValidado(c, cuerpoDeMiembroNuevo)));
+});
+
+app.post("/obras/:id/equipo/invitaciones/:invitacion/enlace", async (c) => {
+  const ctx = await contextoDeObra(c, "addUsers", SIN_PERMISO_PARA_ESTO);
+  return c.json(await enlaceDeInvitacion(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/equipo/invitaciones/:invitacion/reenviar", async (c) => {
+  const ctx = await contextoDeObra(c, "addUsers", SIN_PERMISO_PARA_ESTO);
+  return c.json(await reenviarInvitacion(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/equipo/invitaciones/:invitacion/revocar", async (c) => {
+  const ctx = await contextoDeObra(c, "addUsers", SIN_PERMISO_PARA_ESTO);
+  return c.json(await revocarInvitacionDelEquipo(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/equipo/:miembro/quitar", async (c) => {
+  const ctx = await contextoDeObra(c, "editPermissions", SIN_PERMISO_PARA_ESTO);
+  return c.json(await quitarDelEquipo(ctx, idDeRuta(c, "miembro", "Miembro no encontrado.")));
+});
+
+app.post("/obras/:id/equipo/:miembro", async (c) => {
+  const ctx = await contextoDeObra(c, "editPermissions", SIN_PERMISO_PARA_ESTO);
+  const miembro = idDeRuta(c, "miembro", "Miembro no encontrado.");
+  return c.json(await editarMiembro(ctx, miembro, await cuerpoValidado(c, cuerpoDeCambioDeMiembro)));
+});
+
+/** Pedirle a BuildOn más lugares o más superficie (correo interno). */
+app.post("/obras/:id/mejora-de-plan", async (c) => {
+  const ctx = await contextoDeObra(c, "addUsers", SIN_PERMISO_PARA_ESTO);
+  return c.json(await pedirMejoraDePlan(ctx, await cuerpoValidado(c, cuerpoDePedidoDeMejora)));
+});
+
+/* ------------------------------------------------------------------ Clientes de la obra */
+// Espejo de app/project/[projectId]/clientes/actions.ts. Todo con manageClients (igual que
+// la sección «clientes» de la app).
+
+app.get("/obras/:id/clientes", async (c) => {
+  return conVersion(c, await leerClientes(await contextoDeObra(c, "manageClients")));
+});
+
+app.get("/obras/:id/clientes/cupos", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients");
+  return conVersion(c, { seatSummary: await leerCuposDeClientes(ctx.db, ctx.servicio, ctx.obra) });
+});
+
+app.post("/obras/:id/clientes", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  return c.json(await invitarCliente(ctx, await cuerpoValidado(c, cuerpoDeInvitacionDeCliente)));
+});
+
+app.post("/obras/:id/clientes/invitaciones/:invitacion/enlace", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  return c.json(await enlaceDeInvitacion(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/clientes/invitaciones/:invitacion/reenviar", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  return c.json(await reenviarInvitacion(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/clientes/invitaciones/:invitacion/revocar", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  return c.json(await revocarInvitacionDeCliente(ctx, idDeRuta(c, "invitacion", "No se encontró la invitación.")));
+});
+
+app.post("/obras/:id/clientes/invitaciones/:invitacion", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  const invitacion = idDeRuta(c, "invitacion", "Invitación no encontrada.");
+  return c.json(await editarInvitacionDeCliente(ctx, invitacion, await cuerpoValidado(c, cuerpoDeInvitacionDeCliente)));
+});
+
+app.post("/obras/:id/clientes/:cliente/quitar", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  return c.json(await quitarCliente(ctx, idDeRuta(c, "cliente", "No se pudo cargar el cliente actualizado.")));
+});
+
+app.post("/obras/:id/clientes/:cliente", async (c) => {
+  const ctx = await contextoDeObra(c, "manageClients", SIN_PERMISO_PARA_ESTO);
+  const cliente = idDeRuta(c, "cliente", "No se pudo cargar el cliente actualizado.");
+  return c.json(await editarCliente(ctx, cliente, await cuerpoValidado(c, cuerpoDeCliente)));
+});
+
+/* ------------------------------------------------------------------ Configuración de la obra */
+
+app.get("/obras/:id/configuracion", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject");
+  return conVersion(c, await leerConfiguracion(db, obra.id));
+});
+
+app.post("/obras/:id/configuracion/datos", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json(await guardarDatosBasicos(db, obra.id, await cuerpoValidado(c, cuerpoDeDatosBasicos)));
+});
+
+app.post("/obras/:id/configuracion/estructura", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json(await guardarEstructura(db, obra.id, await cuerpoValidado(c, cuerpoDeEstructura)));
+});
+
+app.post("/obras/:id/configuracion/rubros", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json(await guardarRubros(db, obra.id, await cuerpoValidado(c, cuerpoDeRubros)));
+});
+
+app.post("/obras/:id/configuracion/asignaciones", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json(await guardarAsignaciones(db, obra.id, await cuerpoValidado(c, cuerpoDeAsignaciones)));
+});
+
+/* ------------------------------------------------------------------ Portal Clientes (lo edita el equipo) */
+
+app.get("/obras/:id/portal", async (c) => {
+  const { db, obra, sesion } = await obraConPermiso(c, "configureProject");
+  return conVersion(c, await leerPortal(db, obra.id, sesion.userId));
+});
+
+app.post("/obras/:id/portal", async (c) => {
+  const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json(await guardarPortal(db, obra.id, await cuerpoValidado(c, cuerpoDePortal)));
+});
+
+/* ------------------------------------------------------------------ Crear obra */
+
+async function contextoDePersona(c: Context<{ Bindings: Entorno }>): Promise<ContextoDePersona> {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  return { db: clienteDePersona(c.env, sesion.token), servicio: clienteDeServicio(c.env), userId: sesion.userId };
+}
+
+app.post("/borradores", async (c) => {
+  const ctx = await contextoDePersona(c);
+  return c.json(await guardarBorrador(ctx, await cuerpoValidado(c, cuerpoDeBorrador)));
+});
+
+app.get("/borradores/:id", async (c) => {
+  const ctx = await contextoDePersona(c);
+  return conVersion(c, await leerBorrador(ctx, idDeRuta(c, "id", "No se encontró la obra.")));
+});
+
+app.get("/borradores/:id/superficie", async (c) => {
+  const ctx = await contextoDePersona(c);
+  return c.json({ maxM2: await superficieDelBorrador(ctx, idDeRuta(c, "id", "No se encontró la obra.")) });
+});
+
+app.post("/obras", async (c) => {
+  const ctx = await contextoDePersona(c);
+  return c.json(await crearObra(ctx, await cuerpoValidado(c, cuerpoDeObraNueva)));
+});
+
+app.get("/empresas/:id/personas", async (c) => {
+  const ctx = await contextoDePersona(c);
+  return conVersion(c, await personasDeLaEmpresa(ctx, idDeRuta(c, "id", "No encontramos esa empresa.")));
 });
 
 app.notFound((c) => c.json({ code: "no_existe", message: "Esa dirección no existe." }, 404));

@@ -1,0 +1,196 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import { una } from "../dominio/catalogo";
+import { fetchProjectWeather, resolveWeatherLocation } from "../dominio/espejo/openMeteo";
+import { validatePortalClientesContent } from "../dominio/espejo/portalClientesValidation";
+import { ApiError } from "../error";
+
+/**
+ * Portal Clientes, lo que edita el equipo: espejo de portal-clientes/actions.ts de la app.
+ * Con el token de la persona (la RLS exige poder configurar la obra).
+ */
+
+const base = (que: string) => new ApiError(502, "base", `No pudimos ${que}. Probá de nuevo.`);
+const falla = (mensaje: string) => new ApiError(400, "invalido", mensaje);
+
+/** Espejo de loadPortalClientesData. */
+export async function leerContenido(db: SupabaseClient, obra: string) {
+  const [novedades, hitos, proyecto] = await Promise.all([
+    db.from("project_portal_news").select("id, title, description, image_url, sort_order").eq("project_id", obra).order("sort_order"),
+    db.from("project_portal_milestones").select("id, name, description, estimated_date, status, sort_order").eq("project_id", obra).order("sort_order"),
+    db.from("projects").select("weather_city, location").eq("id", obra).maybeSingle(),
+  ]);
+  if (novedades.error || hitos.error || proyecto.error) throw base("leer el portal");
+  return {
+    news: (novedades.data ?? []).map((n) => ({ id: n.id, title: n.title, description: n.description, imageUrl: n.image_url, sortOrder: n.sort_order })),
+    milestones: (hitos.data ?? []).map((h) => ({
+      id: h.id,
+      name: h.name,
+      description: h.description ?? "",
+      estimatedDate: h.estimated_date,
+      status: h.status,
+      sortOrder: h.sort_order,
+    })),
+    weatherCity: proyecto.data?.weather_city?.trim() || proyecto.data?.location?.trim() || "",
+  };
+}
+
+const nombreDesdeMail = (mail: string) => {
+  const local = mail.split("@")[0]?.trim();
+  return local ? local.charAt(0).toUpperCase() + local.slice(1) : "Usuario";
+};
+
+/** Etiqueta del piso: el identificador o el nombre corto (espejo de getFloorDisplayLabel). */
+function etiquetaDelPiso(piso: { name: string; identifier: string | null }): string {
+  const id = piso.identifier?.trim();
+  if (id) return id;
+  const partes = piso.name.trim().split(/\s+/).filter(Boolean);
+  if (partes.length === 0) return piso.name;
+  if (partes.length === 1) return partes[0];
+  return partes.map((p) => (/^\d+$/.test(p) ? p : (p[0]?.toUpperCase() ?? ""))).join("");
+}
+
+/** Espejo de getPortalClientesPageData. */
+export async function leerPortal(db: SupabaseClient, obra: string, userId: string) {
+  const [data, perfil, proyecto, unidades] = await Promise.all([
+    leerContenido(db, obra),
+    db.from("profiles").select("first_name, last_name, email").eq("id", userId).maybeSingle(),
+    db.from("projects").select("name, location, weather_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
+    db
+      .from("project_units")
+      .select("id, code, name, unit_type, room_count, square_meters, render_url, sort_order, floor:project_floors(name, identifier)")
+      .eq("project_id", obra)
+      .order("sort_order")
+      .limit(4),
+  ]);
+  if (perfil.error || proyecto.error || unidades.error) throw base("leer el portal");
+
+  const nombre = perfil.data?.first_name?.trim() ?? "";
+  const completo = [nombre, perfil.data?.last_name?.trim() ?? ""].filter(Boolean).join(" ") || nombreDesdeMail(perfil.data?.email ?? "");
+  const p = proyecto.data;
+  const empresa = una(p?.companies as { country: string | null } | { country: string | null }[] | null);
+  const weather = await fetchProjectWeather({ location: resolveWeatherLocation(p?.weather_city, p?.location), country: empresa?.country ?? null });
+
+  return {
+    data,
+    previewContext: {
+      greetingName: nombre || completo.split(" ")[0] || "Cliente",
+      projectName: p?.name?.trim() || "Proyecto",
+      projectEndDate: p?.end_date ?? null,
+      weather,
+      units: (unidades.data ?? []).map((u) => {
+        const piso = una(u.floor as { name: string; identifier: string | null } | { name: string; identifier: string | null }[] | null);
+        return {
+          id: u.id,
+          code: u.code?.trim() || "Sin código",
+          name: u.name,
+          unitType: u.unit_type,
+          roomCount: u.room_count,
+          squareMeters: u.square_meters == null || !Number.isFinite(Number(u.square_meters)) ? null : Number(u.square_meters),
+          renderUrl: u.render_url,
+          floorLabel: piso ? etiquetaDelPiso(piso) : null,
+        };
+      }),
+    },
+  };
+}
+
+const id = z.string().uuid();
+/** Los quitados pueden traer ids que nunca se guardaron (borradores): se ignoran. */
+const quitados = z.array(z.string().max(120)).max(500);
+const orden = z.number().int().min(0).max(10_000);
+
+export const cuerpoDePortal = z.object({
+  weatherCity: z.string().max(200),
+  news: z.array(z.object({ id, title: z.string().max(300), description: z.string().max(5000), imageUrl: z.string().max(2000).nullable(), sortOrder: orden })).max(200),
+  milestones: z
+    .array(
+      z.object({
+        id,
+        name: z.string().max(300),
+        description: z.string().max(5000),
+        estimatedDate: z.string().max(20).nullable(),
+        status: z.enum(["not_started", "in_progress", "completed"]),
+        sortOrder: orden,
+      }),
+    )
+    .max(200),
+  removedNewsIds: quitados,
+  removedMilestoneIds: quitados,
+});
+
+const ES_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Que ninguno de esos ids sea de otra obra (guardarlo lo mudaría de obra). */
+async function exigirDeEstaObra(db: SupabaseClient, tabla: string, ids: string[], obra: string) {
+  if (ids.length === 0) return;
+  const r = await db.from(tabla).select("id").in("id", ids).neq("project_id", obra).limit(1);
+  if (r.error) throw base("guardar el portal");
+  if ((r.data ?? []).length > 0) throw falla("Los datos enviados no son válidos.");
+}
+
+/**
+ * Espejo de savePortalClientesContent, con dos diferencias: valida todo antes de borrar nada
+ * (la app borraba primero) y guarda la lista entera de una vez.
+ */
+export async function guardarPortal(db: SupabaseClient, obra: string, d: z.infer<typeof cuerpoDePortal>) {
+  const validacion = validatePortalClientesContent(d.news, d.milestones);
+  if (!validacion.ok) throw falla(validacion.error);
+  await Promise.all([
+    exigirDeEstaObra(db, "project_portal_news", d.news.map((n) => n.id), obra),
+    exigirDeEstaObra(db, "project_portal_milestones", d.milestones.map((m) => m.id), obra),
+  ]);
+
+  const ahora = new Date().toISOString();
+  const pasos: [string, () => PromiseLike<{ error: unknown }>][] = [];
+  const novedadesQuitadas = d.removedNewsIds.filter((x) => ES_ID.test(x));
+  const hitosQuitados = d.removedMilestoneIds.filter((x) => ES_ID.test(x));
+  if (novedadesQuitadas.length > 0)
+    pasos.push(["eliminar novedades", () => db.from("project_portal_news").delete().eq("project_id", obra).in("id", novedadesQuitadas)]);
+  if (hitosQuitados.length > 0)
+    pasos.push(["eliminar hitos", () => db.from("project_portal_milestones").delete().eq("project_id", obra).in("id", hitosQuitados)]);
+  pasos.push([
+    "guardar la ciudad del clima",
+    () => db.from("projects").update({ weather_city: d.weatherCity.trim() || null, updated_at: ahora }).eq("id", obra),
+  ]);
+  if (d.news.length > 0)
+    pasos.push([
+      "guardar las novedades",
+      () =>
+        db.from("project_portal_news").upsert(
+          d.news.map((n) => ({
+            id: n.id,
+            project_id: obra,
+            title: n.title.trim(),
+            description: n.description.trim(),
+            image_url: n.imageUrl,
+            sort_order: n.sortOrder,
+            updated_at: ahora,
+          })),
+          { onConflict: "id" },
+        ),
+    ]);
+  if (d.milestones.length > 0)
+    pasos.push([
+      "guardar los hitos",
+      () =>
+        db.from("project_portal_milestones").upsert(
+          d.milestones.map((m) => ({
+            id: m.id,
+            project_id: obra,
+            name: m.name.trim(),
+            description: m.description.trim(),
+            estimated_date: m.estimatedDate,
+            status: m.status,
+            sort_order: m.sortOrder,
+            updated_at: ahora,
+          })),
+          { onConflict: "id" },
+        ),
+    ]);
+  for (const [que, paso] of pasos) {
+    const { error } = await paso();
+    if (error) throw base(que);
+  }
+  return { ok: true as const, data: await leerContenido(db, obra) };
+}

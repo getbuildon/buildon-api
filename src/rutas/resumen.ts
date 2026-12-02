@@ -8,6 +8,7 @@ import {
 } from "../dominio/resumen";
 import type { Rubro, Tarea } from "../dominio/progreso";
 import { ApiError } from "../error";
+import { asignacionesDeLaObra, todasLasFilas, ultimosAvances } from "../paginado";
 
 /**
  * Lee el resumen de una obra con el token de la persona: la RLS de la base decide qué
@@ -28,17 +29,17 @@ export async function leerResumenDeObra(
       .eq("project_id", obra)
       .order("sort_order"),
     db.from("rubros").select("id, weight_percent").eq("project_id", obra),
-    db.from("rubro_tasks").select("id, rubro_id").eq("project_id", obra),
-    db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra),
+    todasLasFilas<Tarea>((d, h) => db.from("rubro_tasks").select("id, rubro_id").eq("project_id", obra).order("id").range(d, h), "las tareas"),
+    asignacionesDeLaObra(db, obra),
     // El último avance de cada tarea en cada unidad (función de la base).
-    db.rpc("latest_progress_entries", { p_project_id: obra }),
+    ultimosAvances<AvanceDeTarea>(db, { p_project_id: obra }),
   ]);
-  if (pisos.error || unidades.error || rubros.error || tareas.error || asignaciones.error || avances.error) {
+  if (pisos.error || unidades.error || rubros.error) {
     throw new ApiError(502, "base", "No pudimos leer el resumen de la obra. Probá de nuevo.");
   }
 
   const tareasPorUnidad = new Map<string, string[]>();
-  for (const fila of (asignaciones.data ?? []) as { unit_id: string; rubro_task_id: string }[]) {
+  for (const fila of asignaciones) {
     tareasPorUnidad.set(fila.unit_id, [...(tareasPorUnidad.get(fila.unit_id) ?? []), fila.rubro_task_id]);
   }
 
@@ -46,9 +47,9 @@ export async function leerResumenDeObra(
     pisos: (pisos.data ?? []) as PisoDeLaBase[],
     unidades: (unidades.data ?? []) as UnidadDeLaBase[],
     rubros: (rubros.data ?? []) as Rubro[],
-    tareas: (tareas.data ?? []) as Tarea[],
+    tareas: tareas,
     tareasPorUnidad,
-    avances: (avances.data ?? []) as AvanceDeTarea[],
+    avances: avances,
     unidadesPermitidas,
     ahora,
   });

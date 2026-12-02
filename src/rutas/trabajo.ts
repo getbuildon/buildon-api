@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ApiError } from "../error";
+import { asignacionesDeLaObra, ultimosAvances } from "../paginado";
 
 /**
  * Las filas que necesita Trabajo diario (lista de trabajos y «Cargar avance»), tal cual
@@ -16,20 +17,20 @@ export async function leerTrabajoDeObra(db: SupabaseClient, obra: string) {
       .select("id, name, sort_order, rubros (id, name, sort_order, rubro_tasks (id, name, sort_order, weight_percent))")
       .eq("project_id", obra)
       .order("sort_order"),
-    db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra),
-    db.rpc("latest_progress_entries", { p_project_id: obra }),
+    asignacionesDeLaObra(db, obra),
+    ultimosAvances(db, { p_project_id: obra }),
   ]);
-  if (pisos.error || unidades.error || grupos.error || asignaciones.error || avances.error) {
+  if (pisos.error || unidades.error || grupos.error) {
     throw new ApiError(502, "base", "No pudimos leer el trabajo de la obra. Probá de nuevo.");
   }
 
   const asignacionesPorUnidad: Record<string, string[]> = {};
-  for (const fila of (asignaciones.data ?? []) as { unit_id: string; rubro_task_id: string }[]) {
+  for (const fila of asignaciones) {
     (asignacionesPorUnidad[fila.unit_id] ??= []).push(fila.rubro_task_id);
   }
 
   // Del último avance solo van las columnas que usa la pantalla (sin comentarios ni autor).
-  const ultimos = ((avances.data ?? []) as Record<string, unknown>[]).map((a) => ({
+  const ultimos = avances.map((a) => ({
     id: a.id,
     unit_id: a.unit_id,
     floor_id: a.floor_id,
