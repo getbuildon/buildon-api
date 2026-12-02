@@ -176,12 +176,25 @@ export const cuerpoDeEmpresaNueva = z.object({
   name: z.string().max(200),
   legal_name: z.string().max(200).optional(),
   country: z.string().max(120).optional(),
+  /** Crearla igual aunque ya haya una con ese nombre. */
+  confirmar: z.boolean().optional(),
 });
 
 /** Crea la empresa con la persona como owner (función de la base, en una transacción). */
 export async function crearEmpresa(db: SupabaseClient, cuerpo: z.infer<typeof cuerpoDeEmpresaNueva>) {
   const name = cuerpo.name.trim();
   if (!name) throw falla("El nombre de la empresa es obligatorio.");
+  if (!cuerpo.confirmar) {
+    // Si el control falla no frena el alta: es solo un aviso.
+    const repetida = await db.rpc("existe_empresa_con_nombre", { p_nombre: name });
+    if (repetida.data === true) {
+      throw new ApiError(
+        409,
+        "nombre_repetido",
+        "Ya hay una empresa con ese nombre en BuildOn. Si es la tuya, pedile a quien la administra que te sume. Si es otra, podés crearla igual.",
+      );
+    }
+  }
   const r = await db.rpc("create_company_with_owner", {
     p_name: name,
     p_legal_name: cuerpo.legal_name?.trim() || null,
