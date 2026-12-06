@@ -21,7 +21,8 @@ export async function leerResumenDeObra(
   unidadesPermitidas: string[] | null,
   ahora: Date,
 ): Promise<ResumenDeObra> {
-  const [pisos, unidades, rubros, tareas, asignaciones, avances] = await Promise.all([
+  const [obraFila, pisos, unidades, rubros, tareas, asignaciones, avances] = await Promise.all([
+    db.from("projects").select("start_date, end_date, estimated_end_date").eq("id", obra).maybeSingle(),
     db.from("project_floors").select("id, name, identifier, sort_order").eq("project_id", obra).order("sort_order"),
     db
       .from("project_units")
@@ -52,5 +53,12 @@ export async function leerResumenDeObra(
     avances: avances,
     unidadesPermitidas,
     ahora,
+    // Si no se pudieron leer las fechas, el resumen sale igual, sin curva.
+    fechas: obraFila.data
+      ? {
+          inicio: (obraFila.data.start_date as string | null) ?? null,
+          fin: ((obraFila.data.estimated_end_date ?? obraFila.data.end_date) as string | null) ?? null,
+        }
+      : undefined,
   });
 }

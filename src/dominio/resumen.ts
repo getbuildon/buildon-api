@@ -4,6 +4,7 @@
  * app/project/[projectId]/configuracion/actions.ts y lib/projects/dashboardProgress.ts.
  * Si cambia la regla en un lado, cambia en el otro.
  */
+import { calcularCurva, type CurvaDeAvance } from "./curva";
 import { pesosDeRubros, type Rubro, type Tarea } from "./progreso";
 
 export type AvanceDeTarea = {
@@ -56,6 +57,8 @@ export type ResumenDeObra = {
     certificadasEstaSemana: number;
     bloqueadas: number;
   };
+  /** Planificado contra real, mes a mes. null si la obra no tiene fecha de inicio y de fin. */
+  curva: CurvaDeAvance | null;
 };
 
 export type EntradaDelResumen = {
@@ -69,6 +72,8 @@ export type EntradaDelResumen = {
   /** null = todas las unidades; lista = solo esas. */
   unidadesPermitidas: string[] | null;
   ahora: Date;
+  /** Fechas de la obra (días «2026-09-01»), para la curva de avance. */
+  fechas?: { inicio: string | null; fin: string | null };
 };
 
 const SEMANA_MS = 7 * 24 * 60 * 60 * 1000;
@@ -113,7 +118,7 @@ export function calcularResumen(entrada: EntradaDelResumen): ResumenDeObra {
   };
   const ultimo = ultimos(entrada.avances);
 
-  const avanceDeUnidad = (unidad: string): number => {
+  const avanceDeUnidad = (unidad: string, avances: Map<string, AvanceDeTarea> = ultimo): number => {
     const tareas = asignadas(unidad);
     if (tareas.length === 0) return 0;
     const porRubro = new Map<string, string[]>();
@@ -126,7 +131,7 @@ export function calcularResumen(entrada: EntradaDelResumen): ResumenDeObra {
     for (const [rubro, deRubro] of porRubro) {
       const peso = pesos.get(rubro) ?? 0;
       if (peso <= 0 || deRubro.length === 0) continue;
-      const certificadas = deRubro.filter((t) => ultimo.get(`${unidad}:${t}`)?.status === "approved").length;
+      const certificadas = deRubro.filter((t) => avances.get(`${unidad}:${t}`)?.status === "approved").length;
       total += peso * (certificadas / deRubro.length);
     }
     return total;
@@ -172,6 +177,19 @@ export function calcularResumen(entrada: EntradaDelResumen): ResumenDeObra {
     [...mapa.values()].filter((a) => a.status === estado).length;
 
   const todasLasUnidades = avancesCrudos.flat();
+
+  // Avance de la obra contando solo lo cargado hasta un momento (para la curva).
+  const unidadesPorPiso = pisos.map((p) => p.unidades.map((u) => u.id));
+  const avanceAl = (corte: number) => {
+    const hastaEntonces = new Map([...ultimo].filter(([, a]) => {
+      const t = momento(a);
+      return t > 0 && t <= corte;
+    }));
+    return promedio(unidadesPorPiso.map((ids) => promedio(ids.map((id) => avanceDeUnidad(id, hastaEntonces)))));
+  };
+  const curva = entrada.fechas
+    ? calcularCurva({ inicio: entrada.fechas.inicio, fin: entrada.fechas.fin, ahora: entrada.ahora, avanceAl })
+    : null;
   return {
     pisos,
     numeros: {
@@ -183,5 +201,6 @@ export function calcularResumen(entrada: EntradaDelResumen): ResumenDeObra {
       certificadasEstaSemana: contar(enLaSemana, "approved"),
       bloqueadas: contar(ultimo, "rejected"),
     },
+    curva,
   };
 }
