@@ -61,3 +61,20 @@ export async function sesionDe(env: Entorno, request: Request): Promise<Sesion> 
   if (error || !claims?.sub) throw sinSesion();
   return { userId: claims.sub, email: typeof claims.email === "string" ? claims.email : null, token };
 }
+
+/**
+ * Un pedido falló por permisos o porque no encontró algo: ¿será que la cuenta se eliminó y el
+ * pase todavía vale (dura hasta una hora)? Solo se pregunta en ese caso, nunca en los pedidos que
+ * salen bien, así no se paga un viaje extra por pedido.
+ */
+export async function esDeCuentaEliminada(env: Entorno, request: Request, status: number): Promise<boolean> {
+  if (status < 400 || status >= 500 || status === 401 || status === 429) return false;
+  try {
+    const sesion = await sesionDe(env, request);
+    const { data, error } = await clienteDeServicio(env).auth.admin.getUserById(sesion.userId);
+    if (error) return error.status === 404 || /not found|does not exist/i.test(error.message);
+    return !data.user;
+  } catch {
+    return false;
+  }
+}

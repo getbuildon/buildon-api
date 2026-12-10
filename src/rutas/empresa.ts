@@ -55,8 +55,11 @@ export async function guardarPerfil(db: SupabaseClient, userId: string, cuerpo: 
   const r = await db
     .from("profiles")
     .update({ first_name: nombre, last_name: apellido, phone: cuerpo.telefono?.trim() || null })
-    .eq("id", userId);
+    .eq("id", userId)
+    .select("id");
   if (r.error) throw base("guardar tu perfil");
+  // Ninguna fila: el perfil ya no existe (la cuenta se eliminó); que no diga «guardado».
+  if ((r.data ?? []).length === 0) throw new ApiError(404, "no_existe", "No encontramos tu perfil.");
   return { ok: true };
 }
 

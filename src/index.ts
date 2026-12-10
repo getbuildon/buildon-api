@@ -63,7 +63,7 @@ import {
   type ContextoDePersona,
 } from "./rutas/obraNueva";
 import type { Permiso } from "./permisos";
-import { clienteDePersona, clienteDeServicio, sesionDe } from "./supabase";
+import { clienteDePersona, clienteDeServicio, esDeCuentaEliminada, sesionDe } from "./supabase";
 import { partesQueCambian } from "./canal";
 import { detalleDeDireccion, sugerirDirecciones } from "./rutas/direcciones";
 import {
@@ -586,8 +586,11 @@ app.get("/empresas/:id/personas", async (c) => {
 
 app.notFound((c) => c.json({ code: "no_existe", message: "Esa dirección no existe." }, 404));
 
-app.onError((error, c) => {
+app.onError(async (error, c) => {
   if (error instanceof ApiError) {
+    if (await esDeCuentaEliminada(c.env, c.req.raw, error.status)) {
+      return c.json({ code: "cuenta_eliminada", message: "Tu cuenta fue eliminada." }, 401);
+    }
     return c.json({ code: error.code, message: error.message }, error.status as 400);
   }
   console.error("error sin manejar", error);
