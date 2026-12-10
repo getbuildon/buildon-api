@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { una } from "../dominio/catalogo";
-import { fetchProjectWeather, resolveWeatherLocation } from "../dominio/espejo/openMeteo";
+import { coordenadasParaElClima, fetchProjectWeather, resolveWeatherLocation } from "../dominio/espejo/openMeteo";
 import { validatePortalClientesContent } from "../dominio/espejo/portalClientesValidation";
 import { ApiError } from "../error";
 
@@ -84,9 +84,22 @@ function saludoPara(perfil: { first_name: string | null; last_name: string | nul
 }
 
 /** El clima de la obra según su ciudad o su dirección. */
-function climaDe(p: { location: string | null; weather_city: string | null; companies: unknown } | null) {
+function climaDe(
+  p: {
+    location: string | null;
+    weather_city: string | null;
+    location_lat?: number | null;
+    location_lng?: number | null;
+    location_city?: string | null;
+    companies: unknown;
+  } | null,
+) {
   const empresa = una(p?.companies as { country: string | null } | { country: string | null }[] | null);
-  return fetchProjectWeather({ location: resolveWeatherLocation(p?.weather_city, p?.location), country: empresa?.country ?? null });
+  return fetchProjectWeather({
+    location: resolveWeatherLocation(p?.weather_city, p?.location),
+    country: empresa?.country ?? null,
+    coordenadas: coordenadasParaElClima(p),
+  });
 }
 
 /** Espejo de getMiUnidadPageData: lo que ve el cliente. `delAcceso`: las unidades de su acceso (null = todas). */
@@ -94,7 +107,7 @@ export async function leerMiUnidad(db: SupabaseClient, obra: string, userId: str
   const [contenido, perfil, proyecto, propias] = await Promise.all([
     leerContenido(db, obra),
     db.from("profiles").select("first_name, last_name, email").eq("id", userId).maybeSingle(),
-    db.from("projects").select("name, location, weather_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
+    db.from("projects").select("name, location, weather_city, location_lat, location_lng, location_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
     db
       .from("unit_clients")
       .select("unit_id, unit:project_units!inner ( project_id )")
@@ -128,7 +141,7 @@ export async function leerPortal(db: SupabaseClient, obra: string, userId: strin
   const [data, perfil, proyecto, unidades] = await Promise.all([
     leerContenido(db, obra),
     db.from("profiles").select("first_name, last_name, email").eq("id", userId).maybeSingle(),
-    db.from("projects").select("name, location, weather_city, end_date, companies(country)").eq("id", obra).maybeSingle(),
+    db.from("projects").select("name, location, weather_city, location_lat, location_lng, location_city, end_date, portal_version, companies(country)").eq("id", obra).maybeSingle(),
     db
       .from("project_units")
       .select(COLUMNAS_DE_UNIDAD)
@@ -143,6 +156,8 @@ export async function leerPortal(db: SupabaseClient, obra: string, userId: strin
 
   return {
     data,
+    /** De qué versión parte quien edita: se manda al publicar (versionDeObra.ts). */
+    portalVersion: Number(p?.portal_version ?? 0),
     previewContext: {
       greetingName: saludoPara(perfil.data),
       projectName: p?.name?.trim() || "Proyecto",

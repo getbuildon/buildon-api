@@ -10,6 +10,8 @@ import { cambiarEstado, cuerpoDeAdjuntos, cuerpoDeAvance, guardarAvance, registr
 import { cuerpoDeCambio, leerDetalleDeAvance } from "./rutas/detalle";
 import { certificar, cuerpoDeCertificacion, leerCertificaciones } from "./rutas/certificaciones";
 import { horaDeCarga } from "./rutas/avances";
+import { conVersionEsperada, guardarConVersion } from "./dominio/versionDeObra";
+import { cuerpoDeSubtareas, guardarSubtareas, leerSubtareasDelLocal } from "./rutas/subtareas";
 import { leerDetalleDeUnidad } from "./rutas/unidad";
 import { crearEmpresa, cuerpoDeEmpresaNueva, cuerpoDeInformacion, cuerpoDePerfil, guardarInformacion, guardarPerfil, leerEmpresa, leerPerfil } from "./rutas/empresa";
 import {
@@ -62,8 +64,44 @@ import {
 } from "./rutas/obraNueva";
 import type { Permiso } from "./permisos";
 import { clienteDePersona, clienteDeServicio, sesionDe } from "./supabase";
+import { partesQueCambian } from "./canal";
+import { detalleDeDireccion, sugerirDirecciones } from "./rutas/direcciones";
+import {
+  buscarEnElBackoffice,
+  filtrosDeObras,
+  leerEmpresas,
+  leerFacturacionDeObra,
+  leerFichaDeObra,
+  leerFichaDeUsuario,
+  leerObras,
+  leerParaAtender,
+  leerPersonasDeEmpresa,
+  leerPlanes,
+  leerResumenCrudo,
+  leerSuscripcionDeObra,
+  leerTotalesDeCobranza,
+  leerUsuarios,
+  sesionDeAdmin,
+} from "./rutas/backoffice";
+
+export { CanalDeObra } from "./canal";
 
 const app = new Hono<{ Bindings: Entorno }>();
+
+/**
+ * Después de cada guardado que salió bien en una obra, el canal en vivo de esa obra avisa
+ * qué partes cambiaron (sin datos). No demora la respuesta y, si falla, no rompe nada:
+ * los dispositivos igual se ponen al día al volver a la pantalla.
+ */
+app.use("/obras/:id/*", async (c, next) => {
+  await next();
+  if (c.req.method !== "POST" || c.res.status >= 300 || !c.env.CANAL) return;
+  const partes = partesQueCambian(c.req.path);
+  const obra = c.req.param("id");
+  if (partes.length === 0 || !obra) return;
+  const canal = c.env.CANAL.get(c.env.CANAL.idFromName(obra));
+  c.executionCtx.waitUntil(canal.avisar(partes).catch((error) => console.error("canal: avisar", error)));
+});
 
 app.get("/salud", (c) => c.json({ ok: true, ambiente: ambiente(c.env) }));
 
@@ -71,7 +109,18 @@ app.get("/salud", (c) => c.json({ ok: true, ambiente: ambiente(c.env) }));
 async function conVersion(c: Context<{ Bindings: Entorno }>, datos: object) {
   const version = await versionDe(datos);
   c.header("cache-control", "no-store");
-  if (c.req.query("desde") === version) return c.json({ sinCambios: true, version });
+  // La app manda la versión que tiene en `x-buildon-desde` (así la dirección no cambia y el
+  // navegador reusa el permiso de CORS); `?desde=` queda para apps viejas.
+  const desde = c.req.header("x-buildon-desde");
+  let tiene = c.req.query("desde");
+  if (desde) {
+    try {
+      tiene = decodeURIComponent(desde);
+    } catch {
+      /* mal formada: se responde entero */
+    }
+  }
+  if (tiene === version) return c.json({ sinCambios: true, version });
   return c.json({ version, ...datos });
 }
 
@@ -79,6 +128,85 @@ app.get("/arranque", async (c) => {
   const sesion = await sesionDe(c.env, c.req.raw);
   const db = clienteDePersona(c.env, sesion.token);
   return conVersion(c, await leerArranque(db, sesion.userId, sesion.email, c.env.BACKOFFICE_ALLOWED_EMAILS));
+});
+
+/* Direcciones (obra nueva, configuración, backoffice): cualquiera con sesión. */
+app.get("/direcciones/sugerencias", async (c) => {
+  await sesionDe(c.env, c.req.raw);
+  c.header("cache-control", "no-store");
+  return c.json(await sugerirDirecciones(c.env, c.req.query("q") ?? "", c.req.query("sesion"), c.req.query("pais")));
+});
+
+app.get("/direcciones/:id", async (c) => {
+  await sesionDe(c.env, c.req.raw);
+  c.header("cache-control", "no-store");
+  return c.json(await detalleDeDireccion(c.env, c.req.param("id"), c.req.query("sesion")));
+});
+
+/* Backoffice: solo super admins (se comprueba en cada pedido). Sin copia en el dispositivo. */
+app.get("/backoffice/resumen", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerResumenCrudo(admin));
+});
+
+app.get("/backoffice/resumen/atender", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerParaAtender(admin));
+});
+
+app.get("/backoffice/obras", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerObras(admin, filtrosDeObras((clave) => c.req.query(clave))));
+});
+
+app.get("/backoffice/obras/:id", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerFichaDeObra(admin, c.req.param("id")));
+});
+
+app.get("/backoffice/obras/:id/suscripcion", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerSuscripcionDeObra(admin, c.req.param("id")));
+});
+
+app.get("/backoffice/obras/:id/facturacion", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerFacturacionDeObra(admin, c.req.param("id")));
+});
+
+app.get("/backoffice/planes", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerPlanes(admin));
+});
+
+app.get("/backoffice/empresas", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerEmpresas(admin, (clave) => c.req.query(clave)));
+});
+
+app.get("/backoffice/empresas/:id/personas", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerPersonasDeEmpresa(admin, c.req.param("id")));
+});
+
+app.get("/backoffice/usuarios", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerUsuarios(admin, (clave) => c.req.query(clave)));
+});
+
+app.get("/backoffice/usuarios/:id", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerFichaDeUsuario(admin, c.req.param("id")));
+});
+
+app.get("/backoffice/buscar/:que", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await buscarEnElBackoffice(admin, c.req.param("que"), (clave) => c.req.query(clave)));
+});
+
+app.get("/backoffice/cobranzas/totales", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerTotalesDeCobranza(admin));
 });
 
 /** Avance general y semanal de las obras de la persona (tarjetas del inicio). */
@@ -187,6 +315,19 @@ app.post("/obras/:id/avances/:avance/cambio", async (c) => {
   const cuerpo = await cuerpoValidado(c, cuerpoDeCambio);
   const acceso = { unidades: obra.acceso.unidades, puedeCertificar: obra.acceso.permisos.certifyTasks === true };
   return c.json(await cambiarEstado(db, obra.id, sesion.userId, c.req.param("avance"), cuerpo, acceso, new Date()));
+});
+
+/** Las subtareas de una tarea en un local y el último tilde de cada una. */
+app.get("/obras/:id/locales/:unidad/tareas/:tarea/subtareas", async (c) => {
+  const { db, obra } = await obraConPermiso(c, null);
+  return conVersion(c, await leerSubtareasDelLocal(db, obra.id, c.req.param("unidad"), c.req.param("tarea"), obra.acceso.unidades));
+});
+
+/** Tildar o destildar subtareas. Se puede repetir sin duplicar: los ids los pone la app. */
+app.post("/obras/:id/subtareas", async (c) => {
+  const { db, obra, sesion } = await obraConPermiso(c, ["loadProgress", "configureProject"]);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeSubtareas);
+  return c.json(await guardarSubtareas(db, obra.id, sesion.userId, cuerpo, obra.acceso.unidades, new Date()));
 });
 
 /** Certificaciones: tareas completadas para certificar y las ya certificadas. */
@@ -338,6 +479,20 @@ app.post("/obras/:id/clientes/:cliente", async (c) => {
   return c.json(await editarCliente(ctx, cliente, await cuerpoValidado(c, cuerpoDeCliente)));
 });
 
+/* ------------------------------------------------------------------ Canal en vivo */
+
+/** Conexión al canal de la obra: cualquiera con acceso a la obra (los clientes no lo usan). */
+app.get("/obras/:id/canal", async (c) => {
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") throw new ApiError(426, "invalido", "Se espera WebSocket.");
+  if (!c.env.CANAL) throw new ApiError(503, "sin_canal", "El canal en vivo no está disponible.");
+  const { db, obra, sesion } = await obraConPermiso(c, null);
+  const perfil = await db.from("profiles").select("first_name, last_name").eq("id", sesion.userId).maybeSingle();
+  const nombre = [perfil.data?.first_name, perfil.data?.last_name].filter(Boolean).join(" ").trim() || sesion.email || "";
+  const pedido = new Request(c.req.raw);
+  pedido.headers.set("x-buildon-persona", JSON.stringify({ userId: sesion.userId, nombre }));
+  return c.env.CANAL.get(c.env.CANAL.idFromName(obra.id)).fetch(pedido);
+});
+
 /* ------------------------------------------------------------------ Configuración de la obra */
 
 app.get("/obras/:id/configuracion", async (c) => {
@@ -347,22 +502,35 @@ app.get("/obras/:id/configuracion", async (c) => {
 
 app.post("/obras/:id/configuracion/datos", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
-  return c.json(await guardarDatosBasicos(db, obra.id, await cuerpoValidado(c, cuerpoDeDatosBasicos)));
+  const { version, ...cuerpo } = await cuerpoValidado(c, cuerpoDeDatosBasicos.extend(conVersionEsperada));
+  return c.json(await guardarConVersion(db, obra.id, "config", version, () => guardarDatosBasicos(db, obra.id, cuerpo)));
 });
 
 app.post("/obras/:id/configuracion/estructura", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
-  return c.json(await guardarEstructura(db, obra.id, await cuerpoValidado(c, cuerpoDeEstructura)));
+  const { version, ...cuerpo } = await cuerpoValidado(c, cuerpoDeEstructura.extend(conVersionEsperada));
+  return c.json(await guardarConVersion(db, obra.id, "config", version, () => guardarEstructura(db, obra.id, cuerpo)));
 });
 
 app.post("/obras/:id/configuracion/rubros", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
-  return c.json(await guardarRubros(db, obra.id, await cuerpoValidado(c, cuerpoDeRubros)));
+  const { version, ...cuerpo } = await cuerpoValidado(c, cuerpoDeRubros.extend(conVersionEsperada));
+  return c.json(await guardarConVersion(db, obra.id, "config", version, () => guardarRubros(db, obra.id, cuerpo)));
 });
 
 app.post("/obras/:id/configuracion/asignaciones", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
-  return c.json(await guardarAsignaciones(db, obra.id, await cuerpoValidado(c, cuerpoDeAsignaciones)));
+  const { version, ...cuerpo } = await cuerpoValidado(c, cuerpoDeAsignaciones.extend(conVersionEsperada));
+  return c.json(await guardarConVersion(db, obra.id, "config", version, () => guardarAsignaciones(db, obra.id, cuerpo)));
+});
+
+/**
+ * Las imágenes de la obra (portada, planos, renders) se guardan desde la app directo en la
+ * base. Después, la app llama acá solo para que el canal en vivo avise (middleware de arriba).
+ */
+app.post("/obras/:id/configuracion/imagenes", async (c) => {
+  await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
+  return c.json({ ok: true as const });
 });
 
 /* ------------------------------------------------------------------ Portal Clientes (lo edita el equipo) */
@@ -374,7 +542,8 @@ app.get("/obras/:id/portal", async (c) => {
 
 app.post("/obras/:id/portal", async (c) => {
   const { db, obra } = await obraConPermiso(c, "configureProject", SIN_PERMISO_PARA_ESTO);
-  return c.json(await guardarPortal(db, obra.id, await cuerpoValidado(c, cuerpoDePortal)));
+  const { version, ...cuerpo } = await cuerpoValidado(c, cuerpoDePortal.extend(conVersionEsperada));
+  return c.json(await guardarConVersion(db, obra.id, "portal", version, () => guardarPortal(db, obra.id, cuerpo)));
 });
 
 /** «Mi Unidad»: el portal del cliente. */

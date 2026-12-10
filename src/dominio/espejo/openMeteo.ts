@@ -182,12 +182,47 @@ export function resolveWeatherLocation(
   return weatherCity?.trim() || location?.trim() || ""
 }
 
+/**
+ * Coordenadas para el clima: las de la dirección elegida de las sugerencias, salvo que en el
+ * Portal se haya puesto otra ciudad a mano (si coincide con la dirección, no cuenta como otra).
+ */
+export function coordenadasParaElClima(p: {
+  weather_city?: string | null
+  location?: string | null
+  location_lat?: number | null
+  location_lng?: number | null
+  location_city?: string | null
+} | null): { lat: number; lng: number; ciudad: string | null } | null {
+  if (!p || p.location_lat == null || p.location_lng == null) return null
+  const aMano = p.weather_city?.trim()
+  if (aMano && aMano !== p.location?.trim()) return null
+  return { lat: p.location_lat, lng: p.location_lng, ciudad: p.location_city?.trim() || null }
+}
+
 export async function fetchProjectWeather(input: {
   location: string
   country?: string | null
+  /** Ubicación exacta (coordenadasParaElClima): sin adivinar la ciudad por el texto. */
+  coordenadas?: { lat: number; lng: number; ciudad: string | null } | null
 }): Promise<ProjectWeatherSnapshot | null> {
   const countryCode = normalizeCountryCode(input.country)
   const candidates = buildGeocodingCandidates(input.location, input.country)
+
+  if (input.coordenadas) {
+    try {
+      const current = await fetchForecast(input.coordenadas.lat, input.coordenadas.lng)
+      const temperature = current?.temperature_2m
+      if (temperature != null) {
+        return {
+          temperatureC: Math.round(temperature),
+          city: formatCityLabel(input.coordenadas.ciudad ?? candidates[0] ?? ""),
+          description: describeWeatherCode(current?.weather_code),
+        }
+      }
+    } catch {
+      // Sigue por el camino de siempre.
+    }
+  }
 
   try {
     for (const query of candidates) {

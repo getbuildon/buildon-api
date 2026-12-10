@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolverAcceso } from "../src/permisos";
-import { origenesPermitidos } from "../src/navegador";
+import { origenesPermitidos, origenPermitido } from "../src/navegador";
 import { esLectura } from "../src/reintento";
 
 describe("resolverAcceso (espejo de la app y de la RLS)", () => {
@@ -65,5 +65,20 @@ describe("esLectura", () => {
     expect(esLectura("https://x.supabase.co/rest/v1/projects", "GET")).toBe(true);
     expect(esLectura("https://x.supabase.co/rest/v1/progress_entries", "POST")).toBe(false);
     expect(esLectura("https://x.supabase.co/rest/v1/rpc/latest_progress_entries", "POST")).toBe(true);
+  });
+});
+
+describe("origenPermitido", () => {
+  it("el servidor local acepta la app en cualquier puerto de la compu", () => {
+    const local = { BUILDON_ENV: "local", APP_PUBLIC_URL: "" };
+    expect(origenPermitido(local, "http://localhost:3001")).toBe(true);
+    expect(origenPermitido(local, "http://127.0.0.1:4000")).toBe(true);
+    expect(origenPermitido(local, "http://localhost.evil.com")).toBe(false);
+    expect(origenPermitido(local, "")).toBe(false);
+  });
+
+  it("test y producción solo aceptan su lista", () => {
+    expect(origenPermitido({ BUILDON_ENV: "test", APP_PUBLIC_URL: "https://test.getbuildon.com" }, "http://localhost:3001")).toBe(false);
+    expect(origenPermitido({ BUILDON_ENV: "produccion", APP_PUBLIC_URL: "https://getbuildon.com" }, "http://localhost:3000")).toBe(false);
   });
 });

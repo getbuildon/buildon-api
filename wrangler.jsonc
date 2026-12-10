@@ -27,6 +27,9 @@
     "BUILDON_ENV": "produccion",
     "APP_PUBLIC_URL": "https://getbuildon.com"
   },
+  // Canal en vivo: un Durable Object por obra (src/canal.ts). Con SQLite (anda en el plan gratis).
+  "durable_objects": { "bindings": [{ "name": "CANAL", "class_name": "CanalDeObra" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CanalDeObra"] }],
   "analytics_engine_datasets": [{ "binding": "METRICAS", "dataset": "buildon_api_produccion" }],
   "ratelimits": [
     { "name": "LIMITE_NAVEGADOR", "namespace_id": "2001", "simple": { "limit": 30, "period": 60 } },
@@ -42,6 +45,7 @@
         "BUILDON_ENV": "test",
         "APP_PUBLIC_URL": "https://test.getbuildon.com"
       },
+      "durable_objects": { "bindings": [{ "name": "CANAL", "class_name": "CanalDeObra" }] },
       "analytics_engine_datasets": [{ "binding": "METRICAS", "dataset": "buildon_api_test" }],
       "ratelimits": [
         { "name": "LIMITE_NAVEGADOR", "namespace_id": "2011", "simple": { "limit": 30, "period": 60 } },
@@ -53,7 +57,8 @@
       "vars": {
         "BUILDON_ENV": "local",
         "APP_PUBLIC_URL": "http://localhost:3000"
-      }
+      },
+      "durable_objects": { "bindings": [{ "name": "CANAL", "class_name": "CanalDeObra" }] }
     }
   }
 }

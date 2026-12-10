@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { columnasDeUbicacion } from "../dominio/ubicacion";
 import { z } from "zod";
 import { fichaDeMiembro, ROLES_DE_OBRA, SLUG_DE_ROL, SLUG_DE_TIPO, TIPOS_DE_USUARIO, cargarCatalogo, una, type RolDeObra, type TipoDeUsuarioDeObra } from "../dominio/catalogo";
 import { baldeDeTipo, limitesDeLaObra, mensajeDeLimite, usoDeLaObra } from "../dominio/cupos";
@@ -41,7 +42,12 @@ const unidad = z.looseObject({
   renderUrl: z.string().max(2000).nullish(),
   renderRemoved: z.boolean().nullish(),
 });
-const tarea = z.looseObject({ id: texto, name: texto, weightPercent: texto });
+const tarea = z.looseObject({
+  id: texto,
+  name: texto,
+  weightPercent: texto,
+  subtasks: z.array(z.looseObject({ id: texto, name: texto })).max(200).optional(),
+});
 const rubro = z.looseObject({
   id: texto,
   name: texto,
@@ -93,6 +99,7 @@ function columnasDeLaObra(d: Borrador) {
   return {
     name: d.projectName.trim() || "Obra sin título",
     location: d.location.trim() || null,
+    ...columnasDeUbicacion((d as { ubicacion?: unknown }).ubicacion),
     total_surface_m2: superficieEnM2(d.totalSurface),
     start_date: d.startDate.trim() || null,
     end_date: d.endDate.trim() || null,
@@ -292,6 +299,7 @@ export function filasDeLaObra(d: Borrador, obra: string, userId: string, cat: Ca
   const grupos: object[] = [];
   const rubros: object[] = [];
   const tareas: object[] = [];
+  const subtareas: object[] = [];
   const asignaciones: object[] = [];
   const avances: object[] = [];
   const idDeUnidad = new Map<string, { id: string; piso: string }>();
@@ -349,6 +357,10 @@ export function filasDeLaObra(d: Borrador, obra: string, userId: string, cat: Ca
         const id = idNuevo();
         lista.push({ borrador: t.id, id, rubro: rubroId });
         tareas.push({ id, project_id: obra, rubro_id: rubroId, name: t.name.trim(), weight_percent: numero(t.weightPercent), sort_order: i });
+        (t.subtasks ?? [])
+          .map((sub) => sub.name.trim())
+          .filter(Boolean)
+          .forEach((name, orden) => subtareas.push({ id: idNuevo(), project_id: obra, task_id: id, name, sort_order: orden }));
       });
     }
   }
@@ -379,6 +391,7 @@ export function filasDeLaObra(d: Borrador, obra: string, userId: string, cat: Ca
     grupos,
     rubros,
     tareas,
+    subtareas,
     asignaciones,
     avances,
     unitIdByDraftId: Object.fromEntries([...idDeUnidad].map(([b, u]) => [b, u.id])),
@@ -452,6 +465,7 @@ export async function crearObra(c: ContextoDePersona, cuerpo: z.infer<typeof cue
   await insertar("rubro_groups", filas.grupos, "los grupos de rubros");
   await insertar("rubros", filas.rubros, "los rubros");
   await insertar("rubro_tasks", filas.tareas, "las tareas");
+  await insertar("rubro_subtasks", filas.subtareas, "las subtareas");
   await insertar("unit_task_assignments", filas.asignaciones, "las asignaciones");
   await insertar("progress_entries", filas.avances, "el estado inicial");
   const invitaciones = equipo.map(([email, m]) => ({

@@ -29,11 +29,24 @@ export function origenesPermitidos(env: Pick<Entorno, "BUILDON_ENV" | "APP_PUBLI
   return origenes;
 }
 
+/** Una app en la propia compu, en cualquier puerto (el 3000 puede estar ocupado por otro proyecto). */
+const EN_LA_COMPU = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
+
+/**
+ * ¿Se atiende a este origen? Los de la lista, y en el servidor local (wrangler dev) además
+ * cualquier puerto de la propia compu. Test y producción solo aceptan su lista.
+ */
+export function origenPermitido(env: Pick<Entorno, "BUILDON_ENV" | "APP_PUBLIC_URL">, origen: string): boolean {
+  if (origen === "") return false;
+  if (origenesPermitidos(env).has(origen)) return true;
+  return ambiente(env) === "local" && EN_LA_COMPU.test(origen);
+}
+
 export function encabezadosCors(origen: string): Record<string, string> {
   return {
     "access-control-allow-origin": origen,
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type, authorization, x-buildon-pedido",
+    "access-control-allow-headers": "content-type, authorization, x-buildon-pedido, x-buildon-desde",
     "access-control-expose-headers": "x-buildon-hora",
     // Lo máximo que guarda Chrome: una consulta previa cada 2 h por dirección.
     "access-control-max-age": "7200",
@@ -54,7 +67,7 @@ export async function puertaDelNavegador(
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const origen = request.headers.get("origin") ?? "";
-  const permitido = origen !== "" && origenesPermitidos(env).has(origen);
+  const permitido = origenPermitido(env, origen);
 
   if (request.method === "OPTIONS") {
     return permitido ? new Response(null, { status: 204, headers: encabezadosCors(origen) }) : new Response(null, { status: 403 });
@@ -77,6 +90,8 @@ export async function puertaDelNavegador(
   }
 
   const respuesta = await atender();
+  // El canal en vivo (101 con WebSocket) pasa tal cual: no se puede copiar esa respuesta.
+  if (respuesta.status === 101) return respuesta;
   const salida = new Response(respuesta.body, respuesta);
   if (permitido) for (const [k, v] of Object.entries(encabezadosCors(origen))) salida.headers.set(k, v);
   // Hora del servidor en ms: ordena lo que se cargó sin señal con un reloj confiable.

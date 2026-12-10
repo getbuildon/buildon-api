@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { columnasDeUbicacion } from "../dominio/ubicacion";
 import { z } from "zod";
 import { una } from "../dominio/catalogo";
 import { errorDeDatosBasicos, superficieEnM2 } from "../dominio/datosBasicos";
@@ -34,7 +35,8 @@ export async function superficieDelPlan(db: SupabaseClient, obra: string): Promi
 
 type Ordenada = { sort_order: number | null };
 const porOrden = (a: Ordenada, b: Ordenada) => (a.sort_order ?? 0) - (b.sort_order ?? 0);
-type FilaTarea = Ordenada & { id: string; name: string; description: string | null; weight_percent: number | null };
+type FilaSubtarea = Ordenada & { id: string; name: string };
+type FilaTarea = Ordenada & { id: string; name: string; description: string | null; weight_percent: number | null; rubro_subtasks: FilaSubtarea[] | null };
 type FilaRubro = Ordenada & { id: string; name: string; tracking_scope: string; weight_percent: number | null; rubro_tasks: FilaTarea[] | null };
 type FilaGrupo = { id: string; name: string; sort_order: number; rubros: FilaRubro[] | null };
 type FilaUnidadDeObra = Record<"id" | "floor_id" | "code" | "name" | "unit_type" | "unit_category" | "room_count" | "square_meters" | "plan_url" | "render_url" | "sort_order", unknown>;
@@ -62,7 +64,7 @@ export async function leerEstructura(db: SupabaseClient, obra: string) {
         db
           .from("rubro_groups")
           .select(
-            "id, name, sort_order, rubros (id, name, tracking_scope, sort_order, weight_percent, rubro_tasks (id, name, description, sort_order, weight_percent))",
+            "id, name, sort_order, rubros (id, name, tracking_scope, sort_order, weight_percent, rubro_tasks (id, name, description, sort_order, weight_percent, rubro_subtasks (id, name, sort_order)))",
           )
           .eq("project_id", obra)
           .order("sort_order")
@@ -100,6 +102,7 @@ export async function leerEstructura(db: SupabaseClient, obra: string) {
           description: t.description ?? null,
           sort_order: t.sort_order,
           default_weight: t.weight_percent ?? null,
+          subtasks: [...(t.rubro_subtasks ?? [])].sort(porOrden).map(({ id, name, sort_order }) => ({ id, name, sort_order })),
         })),
       })),
     })),
@@ -107,16 +110,31 @@ export async function leerEstructura(db: SupabaseClient, obra: string) {
   };
 }
 
+/**
+ * Qué tareas ya tienen avance cargado en cada unidad (unidad → tareas, sin repetir). Sirve para
+ * avisar antes de quitar algo que ya tiene avance. Espejo de loadTasksWithProgressByUnit.
+ */
+export async function tareasConAvance(db: SupabaseClient, obra: string): Promise<Record<string, string[]>> {
+  const filas = await todasLasFilas<{ unit_id: string; task_id: string }>(
+    (d, h) => db.from("progress_entries").select("unit_id, task_id").eq("project_id", obra).order("unit_id").order("task_id").order("id").range(d, h),
+    "el avance cargado",
+  );
+  const porUnidad: Record<string, Set<string>> = {};
+  for (const f of filas) (porUnidad[f.unit_id] ??= new Set()).add(f.task_id);
+  return Object.fromEntries(Object.entries(porUnidad).map(([unidad, tareas]) => [unidad, [...tareas].sort()]));
+}
+
 /** Espejo de getConfigPageData. */
 export async function leerConfiguracion(db: SupabaseClient, obra: string) {
-  const [proyecto, planSurfaceMaxM2, estructura] = await Promise.all([
+  const [proyecto, planSurfaceMaxM2, estructura, conAvance] = await Promise.all([
     db
       .from("projects")
-      .select("id, name, location, start_date, end_date, total_surface_m2, company_id, companies(name, logo_url)")
+      .select("id, name, location, start_date, end_date, total_surface_m2, cover_url, image_url, company_id, config_version, companies(name, logo_url)")
       .eq("id", obra)
       .maybeSingle(),
     superficieDelPlan(db, obra).catch(() => null),
     leerEstructura(db, obra),
+    tareasConAvance(db, obra),
   ]);
   if (proyecto.error || !proyecto.data) throw base("leer la obra");
   const p = proyecto.data;
@@ -132,9 +150,13 @@ export async function leerConfiguracion(db: SupabaseClient, obra: string) {
       companyId: (p.company_id as string | null) ?? null,
       companyName: empresa?.name ?? null,
       companyLogoUrl: empresa?.logo_url ?? null,
+      coverUrl: ((p.cover_url ?? p.image_url) as string | null) ?? null,
     },
     planSurfaceMaxM2,
     ...estructura,
+    conAvance,
+    /** De qué versión parte quien edita: se manda al guardar (versionDeObra.ts). */
+    configVersion: Number(p.config_version ?? 0),
   };
 }
 
@@ -150,6 +172,8 @@ export const cuerpoDeDatosBasicos = z.object({
   startDate: z.string().max(20),
   endDate: z.string().max(20),
   totalSurface: z.string().max(40),
+  /** Ubicación exacta de la dirección elegida; null = escrita a mano; sin el campo = no se tocó. */
+  ubicacion: z.unknown().optional(),
 });
 
 export async function guardarDatosBasicos(db: SupabaseClient, obra: string, d: z.infer<typeof cuerpoDeDatosBasicos>) {
@@ -160,6 +184,7 @@ export async function guardarDatosBasicos(db: SupabaseClient, obra: string, d: z
     .update({
       name: d.name.trim(),
       location: d.location.trim(),
+      ...columnasDeUbicacion(d.ubicacion),
       start_date: d.startDate.trim(),
       end_date: d.endDate.trim(),
       total_surface_m2: superficieEnM2(d.totalSurface),
@@ -213,7 +238,17 @@ export const cuerpoDeRubros = z.object({
               id: idOpcional,
               name: texto,
               weight_percent: peso,
-              tasks: z.array(z.object({ id: idOpcional, name: texto, default_weight: peso })).max(500),
+              tasks: z
+                .array(
+                  z.object({
+                    id: idOpcional,
+                    name: texto,
+                    default_weight: peso,
+                    // Opcional: sin la lista, las subtareas quedan como están.
+                    subtasks: z.array(z.object({ id: z.string().uuid(), name: texto })).max(200).optional(),
+                  }),
+                )
+                .max(500),
             }),
           )
           .max(500),

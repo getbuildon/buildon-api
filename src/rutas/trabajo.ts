@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ApiError } from "../error";
-import { asignacionesDeLaObra, ultimosAvances } from "../paginado";
+import { asignacionesDeLaObra, conteosDeSubtareas, ultimosAvances } from "../paginado";
 
 /**
  * Las filas que necesita Trabajo diario (lista de trabajos y «Cargar avance»), tal cual
@@ -9,7 +9,7 @@ import { asignacionesDeLaObra, ultimosAvances } from "../paginado";
  * Se lee con el token de la persona: la RLS decide qué filas ve.
  */
 export async function leerTrabajoDeObra(db: SupabaseClient, obra: string) {
-  const [pisos, unidades, grupos, asignaciones, avances] = await Promise.all([
+  const [pisos, unidades, grupos, asignaciones, avances, subtareas] = await Promise.all([
     db.from("project_floors").select("id, name, identifier, level, sort_order").eq("project_id", obra).order("sort_order"),
     db.from("project_units").select("id, floor_id, code, name, sort_order").eq("project_id", obra).order("sort_order"),
     db
@@ -19,6 +19,8 @@ export async function leerTrabajoDeObra(db: SupabaseClient, obra: string) {
       .order("sort_order"),
     asignacionesDeLaObra(db, obra),
     ultimosAvances(db, { p_project_id: obra }),
+    // «3 de 5» en cada fila: llega contado, sin traer los tildes.
+    conteosDeSubtareas(db, obra),
   ]);
   if (pisos.error || unidades.error || grupos.error) {
     throw new ApiError(502, "base", "No pudimos leer el trabajo de la obra. Probá de nuevo.");
@@ -47,5 +49,6 @@ export async function leerTrabajoDeObra(db: SupabaseClient, obra: string) {
     grupos: grupos.data ?? [],
     asignaciones: asignacionesPorUnidad,
     avances: ultimos,
+    subtareas,
   };
 }

@@ -21,6 +21,10 @@ export type Entorno = {
   METRICAS?: AnalyticsEngineDataset;
   /** Límite por IP de las rutas sin sesión. */
   LIMITE_NAVEGADOR?: RateLimit;
+  /** Canal en vivo de cada obra (src/canal.ts): avisa qué cambió y quién está editando. */
+  CANAL?: DurableObjectNamespace<import("./canal").CanalDeObra>;
+  /** Clave de Google Places (API nueva), restringida a ese servicio. Secreto; sin ella no hay sugerencias de dirección. */
+  GOOGLE_MAPS_KEY?: string;
   /** Límite amplio de los pedidos con sesión (una cuadrilla puede salir por la misma IP). */
   LIMITE_SESION?: RateLimit;
 };

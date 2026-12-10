@@ -32,7 +32,12 @@ export type Sesion = { userId: string; email: string | null; token: string };
 export function tokenDe(request: Request): string | null {
   const valor = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(valor);
-  return match?.[1]?.trim() || null;
+  if (match?.[1]?.trim()) return match[1].trim();
+  // El canal en vivo (WebSocket) no puede mandar encabezados: el token viaja como
+  // subprotocolo «bearer.<token>», junto a «buildon» (src/canal.ts).
+  const protocolos = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+  const conToken = protocolos.find((p) => p.startsWith("bearer."));
+  return conToken ? conToken.slice("bearer.".length) || null : null;
 }
 
 /**

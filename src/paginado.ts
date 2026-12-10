@@ -64,3 +64,27 @@ export function enTandas<T>(lista: T[], tamano = POR_PAGINA): T[][] {
   for (let i = 0; i < lista.length; i += tamano) tandas.push(lista.slice(i, i + tamano));
   return tandas;
 }
+
+/** Cuántas subtareas tiene cada tarea y cuántas hay hechas por (unidad, tarea). Ya contado en la base. */
+export async function conteosDeSubtareas(db: SupabaseClient, obra: string, unidad?: string) {
+  const [subtareas, hechas] = await Promise.all([
+    todasLasFilas<{ task_id: string }>(
+      (d, h) => db.from("rubro_subtasks").select("task_id").eq("project_id", obra).order("id").range(d, h),
+      "las subtareas",
+    ),
+    todasLasFilas<{ unit_id: string; task_id: string; completed: number }>(
+      (d, h) =>
+        db
+          .rpc("subtask_counts", unidad ? { p_project_id: obra, p_unit_id: unidad } : { p_project_id: obra })
+          .order("unit_id")
+          .order("task_id")
+          .range(d, h),
+      "las subtareas",
+    ),
+  ]);
+  const totales: Record<string, number> = {};
+  for (const s of subtareas) totales[s.task_id] = (totales[s.task_id] ?? 0) + 1;
+  const hechasPorPar: Record<string, number> = {};
+  for (const fila of hechas) if (fila.completed > 0) hechasPorPar[`${fila.unit_id}:${fila.task_id}`] = fila.completed;
+  return { totales, hechas: hechasPorPar };
+}

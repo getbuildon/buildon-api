@@ -1,10 +1,18 @@
 // Copia de lib/projects/syncProjectRubros.ts de la app (repo getbuildon/buildit). Si cambia una, cambia la otra.
 import type { SupabaseClient } from "@supabase/supabase-js"
 
+export type RubroSubtaskSaveInput = {
+  /** El id lo pone el borrador (UUID) y se guarda tal cual: no hace falta reasignarlo. */
+  id: string
+  name: string
+}
+
 export type RubroTaskSaveInput = {
   id?: string
   name: string
   default_weight: number | null
+  /** Sin la lista (clientes viejos), las subtareas de la tarea quedan como están. */
+  subtasks?: RubroSubtaskSaveInput[]
 }
 
 export type RubroSaveInput = {
@@ -40,6 +48,7 @@ type PlannedTask = {
   taskId?: string
   taskName: string
   default_weight: number | null
+  subtasks?: RubroSubtaskSaveInput[]
 }
 
 type PlannedRubro = {
@@ -179,6 +188,7 @@ function buildPlannedGroups(
           taskId: isPersistedId(task.id, existing.taskIds) ? task.id : undefined,
           taskName,
           default_weight: task.default_weight ?? null,
+          subtasks: task.subtasks,
         })
       }
 
@@ -479,6 +489,84 @@ async function upsertTasks(
   return insertedTasks.map((task) => task.id)
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Subtareas de cada tarea: altas, cambios de nombre u orden y bajas. Solo toca las tareas que
+ * mandaron su lista. Una subtarea con tildes no se borra (igual que una tarea con avance).
+ */
+async function syncSubtasks(
+  supabase: SupabaseClient,
+  projectId: string,
+  plannedGroups: PlannedGroup[],
+): Promise<string | null> {
+  const conLista = plannedGroups.flatMap((group) =>
+    group.rubros.flatMap((rubro) => rubro.tasks.filter((task) => task.subtasks && task.taskId)),
+  )
+  if (conLista.length === 0) return null
+
+  const { data: existentes, error } = await supabase
+    .from("rubro_subtasks")
+    .select("id, task_id, name")
+    .eq("project_id", projectId)
+  if (error) throw error
+
+  const porId = new Map((existentes ?? []).map((sub) => [sub.id as string, sub]))
+  const tareasConLista = new Set(conLista.map((task) => task.taskId as string))
+  const entrantes = new Set<string>()
+  const filas: Array<{ id: string; project_id: string; task_id: string; name: string; sort_order: number }> = []
+
+  for (const task of conLista) {
+    for (const [index, sub] of (task.subtasks ?? []).entries()) {
+      const nombre = sub.name.trim()
+      if (!nombre) continue
+      const id = UUID.test(sub.id) ? sub.id : crypto.randomUUID()
+      entrantes.add(id)
+      filas.push({ id, project_id: projectId, task_id: task.taskId as string, name: nombre, sort_order: index })
+    }
+  }
+
+  const aBorrar = (existentes ?? []).filter(
+    (sub) => tareasConLista.has(sub.task_id as string) && !entrantes.has(sub.id as string),
+  )
+
+  if (aBorrar.length > 0) {
+    const { data: tildadas, error: errorTildes } = await supabase
+      .from("subtask_progress_entries")
+      .select("subtask_id")
+      .eq("project_id", projectId)
+      .in(
+        "subtask_id",
+        aBorrar.map((sub) => sub.id),
+      )
+      .limit(1)
+    if (errorTildes) throw errorTildes
+    if (tildadas && tildadas.length > 0) {
+      const nombre = porId.get(tildadas[0].subtask_id as string)?.name ?? ""
+      return `No se puede eliminar la subtarea «${nombre}» porque ya tiene avance cargado.`
+    }
+  }
+
+  if (filas.length > 0) {
+    const { error: errorFilas } = await supabase.from("rubro_subtasks").upsert(filas)
+    if (errorFilas) throw errorFilas
+  }
+
+  if (aBorrar.length > 0) {
+    const { error: errorBorrar } = await supabase
+      .from("rubro_subtasks")
+      .delete()
+      .eq("project_id", projectId)
+      .in(
+        "id",
+        aBorrar.map((sub) => sub.id),
+      )
+    if (errorBorrar) throw errorBorrar
+  }
+
+  return null
+}
+
 function collectRubrosIdMaps(plannedGroups: PlannedGroup[]): {
   groupIdByDraftId: Record<string, string>
   rubroIdByDraftId: Record<string, string>
@@ -586,6 +674,8 @@ export async function syncProjectRubros(
     await upsertGroups(supabase, projectId, plannedGroups)
     await upsertRubros(supabase, projectId, plannedGroups, defaultTrackingTypeId, existing)
     const newTaskIds = await upsertTasks(supabase, projectId, plannedGroups)
+    const subtasksError = await syncSubtasks(supabase, projectId, plannedGroups)
+    if (subtasksError) return { ok: false, error: subtasksError }
 
     await deleteRemovedRubros(
       supabase,
