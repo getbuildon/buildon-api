@@ -52,7 +52,7 @@ export async function leerDetalleDeAvance(
   }
   const veHistorial = acceso.permisos.viewAuditLog === true;
 
-  const [unidades, historial] = await Promise.all([
+  const [unidades, historial, tildes] = await Promise.all([
     avance.floor_id
       ? db.from("project_units").select("id, code").eq("project_id", obra).eq("floor_id", avance.floor_id).order("sort_order")
       : Promise.resolve({ data: null, error: null }),
@@ -65,8 +65,19 @@ export async function leerDetalleDeAvance(
           .eq("task_id", avance.task_id)
           .order("created_at", { ascending: false })
       : Promise.resolve({ data: [], error: null }),
+    // Los tildes y destildes de las subtareas de esta tarea en este local, para el historial.
+    veHistorial
+      ? db
+          .from("subtask_progress_entries")
+          .select("id, progress_state, created_at, created_by, rubro_subtasks:subtask_id (name)")
+          .eq("project_id", obra)
+          .eq("unit_id", avance.unit_id)
+          .eq("task_id", avance.task_id)
+          .order("created_at", { ascending: false })
+          .limit(500)
+      : Promise.resolve({ data: [], error: null }),
   ]);
-  if (unidades.error || historial.error) throw new ApiError(502, "base", "No pudimos leer el trabajo. Probá de nuevo.");
+  if (unidades.error || historial.error || tildes.error) throw new ApiError(502, "base", "No pudimos leer el trabajo. Probá de nuevo.");
 
   const filasDeHistorial = (historial.data ?? []) as { id: string; created_by: string }[];
   const ids = [...new Set([...filasDeHistorial.map((h) => h.id), avance.id as string])];
@@ -101,7 +112,26 @@ export async function leerDetalleDeAvance(
   }
 
   const filasDeValidaciones = (validaciones.data ?? []) as { id: string; validated_by: string; validated_at: string; comment: string | null }[];
-  const personas = [...new Set([...filasDeHistorial.map((h) => h.created_by), ...filasDeValidaciones.map((v) => v.validated_by)])];
+  const filasDeTildes = ((tildes.data ?? []) as unknown as {
+    id: string;
+    progress_state: string;
+    created_at: string;
+    created_by: string;
+    rubro_subtasks: { name: string } | { name: string }[] | null;
+  }[]).map((t) => ({
+    id: t.id,
+    progress_state: t.progress_state,
+    created_at: t.created_at,
+    created_by: t.created_by,
+    subtarea: uno(t.rubro_subtasks)?.name ?? "Subtarea",
+  }));
+  const personas = [
+    ...new Set([
+      ...filasDeHistorial.map((h) => h.created_by),
+      ...filasDeValidaciones.map((v) => v.validated_by),
+      ...filasDeTildes.map((t) => t.created_by),
+    ]),
+  ];
   const nombres: Record<string, string> = {};
   if (personas.length > 0) {
     const [fichas, perfiles] = await Promise.all([
@@ -134,6 +164,7 @@ export async function leerDetalleDeAvance(
     unidadesDelPiso: unidades.data,
     historial: historial.data ?? [],
     validaciones: filasDeValidaciones,
+    tildes: filasDeTildes,
     adjuntos: porAvance,
     nombres,
     veHistorial,
@@ -146,5 +177,10 @@ export const cuerpoDeCambio = z.object({
   hechoEn: z.string().datetime({ offset: true }),
   estado: z.enum(["completed", "in_progress", "blocked"]),
   comentario: z.string().max(2000).nullable(),
+  /** Subtareas que se marcan o desmarcan en este cambio (solo con «En proceso» o «Completado»). */
+  subtareas: z
+    .array(z.object({ id: z.string().uuid(), subtareaId: z.string().uuid(), hecha: z.boolean() }))
+    .max(200)
+    .optional(),
 });
 export type CuerpoDeCambio = z.infer<typeof cuerpoDeCambio>;

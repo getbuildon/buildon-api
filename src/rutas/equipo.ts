@@ -16,6 +16,7 @@ import {
   type TipoDeUsuarioDeObra,
 } from "../dominio/catalogo";
 import { cuposDelEquipo, faltaLugarEnElEquipo, type ResumenDeCuposDeEquipo } from "../dominio/cupos";
+import { errorDeMail, ordenarMail } from "../dominio/espejo/validaciones";
 import { correoDePedidoDeMejora, enviarCorreo, htmlDeAviso, mailsSeparadosPorComa, origenDelSitio } from "../correo";
 import type { Entorno } from "../entorno";
 import { ApiError } from "../error";
@@ -190,7 +191,9 @@ export const cuerpoDeMiembroNuevo = z.object({
 /** Espejo de addTeamMember: suma directo a un owner/admin de la empresa o manda la invitación. */
 export async function agregarAlEquipo(c: ContextoDeObra, datos: z.infer<typeof cuerpoDeMiembroNuevo>) {
   const { db, servicio, env, obra, userId } = c;
-  const email = datos.email.trim().toLowerCase();
+  const email = ordenarMail(datos.email);
+  const problemaDeMail = errorDeMail(email);
+  if (problemaDeMail) throw new ApiError(400, "invalido", problemaDeMail);
   const cat = await catalogo(db);
   const { data: obraFila } = await servicio.from("projects").select("company_id").eq("id", obra).maybeSingle();
   await exigirLugar(db, obra, datos.userType);

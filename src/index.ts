@@ -1,10 +1,23 @@
+import {
+  cuerpoDeBusqueda,
+  cuerpoDeVista,
+  cuerpoDeVoto,
+  leerAyuda,
+  leerAyudaDelBackoffice,
+  leerMetricasDeAyuda,
+  registrarBusqueda,
+  registrarVista,
+  votarGuia,
+} from "./rutas/ayuda";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { Hono, type Context } from "hono";
 import { ambiente, type Entorno } from "./entorno";
 import { ApiError } from "./error";
 import { puertaDelNavegador } from "./navegador";
 import { accesoAObra, leerArranque, versionDe } from "./rutas/arranque";
 import { leerProgresoDeObras } from "./rutas/progreso";
-import { leerResumenDeObra } from "./rutas/resumen";
+import { leerFilasDelResumen } from "./rutas/resumen";
+import { calcularResumen } from "./dominio/resumen";
 import { leerTrabajoDeObra } from "./rutas/trabajo";
 import { cambiarEstado, cuerpoDeAdjuntos, cuerpoDeAvance, guardarAvance, registrarAdjuntos } from "./rutas/avances";
 import { cuerpoDeCambio, leerDetalleDeAvance } from "./rutas/detalle";
@@ -179,6 +192,40 @@ app.get("/backoffice/planes", async (c) => {
   return conVersion(c, await leerPlanes(admin));
 });
 
+app.get("/backoffice/ayuda", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerAyudaDelBackoffice(admin));
+});
+
+app.get("/backoffice/ayuda/metricas", async (c) => {
+  const { admin } = await sesionDeAdmin(c.env, c.req.raw);
+  return conVersion(c, await leerMetricasDeAyuda(admin));
+});
+
+/* Centro de ayuda: cualquiera con sesión. */
+app.get("/ayuda", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  return conVersion(c, await leerAyuda(clienteDePersona(c.env, sesion.token), sesion.userId));
+});
+
+app.post("/ayuda/vistas", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeVista);
+  return c.json(await registrarVista(clienteDePersona(c.env, sesion.token), sesion.userId, cuerpo));
+});
+
+app.post("/ayuda/votos", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeVoto);
+  return c.json(await votarGuia(clienteDePersona(c.env, sesion.token), sesion.userId, cuerpo));
+});
+
+app.post("/ayuda/busquedas", async (c) => {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const cuerpo = await cuerpoValidado(c, cuerpoDeBusqueda);
+  return c.json(await registrarBusqueda(clienteDePersona(c.env, sesion.token), sesion.userId, cuerpo));
+});
+
 app.get("/backoffice/empresas", async (c) => {
   const { admin } = await sesionDeAdmin(c.env, c.req.raw);
   return conVersion(c, await leerEmpresas(admin, (clave) => c.req.query(clave)));
@@ -251,6 +298,29 @@ async function obraConPermiso(
   return { db, obra, sesion };
 }
 
+/**
+ * Como obraConPermiso, pero la lectura sale junto con la revisión del acceso: una vuelta a la
+ * base menos (~200 ms). Solo para lecturas con el token de la persona (la RLS ya filtra) que no
+ * dependen del acceso. Sin acceso, lo leído se descarta y la respuesta es la misma de siempre.
+ */
+async function leerConPermiso<T>(
+  c: Context<{ Bindings: Entorno }>,
+  permiso: Permiso,
+  leer: (db: SupabaseClient, obraId: string) => Promise<T>,
+) {
+  const sesion = await sesionDe(c.env, c.req.raw);
+  const db = clienteDePersona(c.env, sesion.token);
+  const obraId = c.req.param("id") ?? "";
+  const lectura = leer(db, obraId);
+  // Si no hay acceso (o falla la revisión) su error no importa: que no quede como rechazo suelto.
+  lectura.catch(() => {});
+  const obra = await accesoAObra(db, sesion.userId, obraId);
+  if (!obra || obra.acceso.permisos[permiso] !== true) {
+    throw new ApiError(404, "sin_acceso", "No encontramos esa obra o no tenés acceso a esta sección.");
+  }
+  return { obra, datos: await lectura };
+}
+
 /** Mismo texto que checkProjectPermission de la app. */
 const SIN_PERMISO_PARA_ESTO = "No tenés permiso para realizar esta acción.";
 
@@ -278,14 +348,14 @@ async function cuerpoValidado<T>(c: Context<{ Bindings: Entorno }>, esquema: { s
 
 /** El resumen de una obra: el Dashboard (avance por piso y por unidad, y los números de arriba). */
 app.get("/obras/:id/resumen", async (c) => {
-  const { db, obra } = await obraConPermiso(c, "viewDashboard");
-  return conVersion(c, await leerResumenDeObra(db, obra.id, obra.acceso.unidades, new Date()));
+  const { obra, datos } = await leerConPermiso(c, "viewDashboard", leerFilasDelResumen);
+  return conVersion(c, calcularResumen({ ...datos, unidadesPermitidas: obra.acceso.unidades, ahora: new Date() }));
 });
 
 /** Trabajo diario: estructura de la obra, tareas y el último avance de cada una. */
 app.get("/obras/:id/trabajo", async (c) => {
-  const { db, obra } = await obraConPermiso(c, "loadProgress");
-  return conVersion(c, await leerTrabajoDeObra(db, obra.id));
+  const { datos } = await leerConPermiso(c, "loadProgress", leerTrabajoDeObra);
+  return conVersion(c, datos);
 });
 
 /** Cargar avance. Se puede repetir sin duplicar: los ids de cada avance los pone la app. */

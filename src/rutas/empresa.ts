@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { errorDeTelefono, ordenarTelefono } from "../dominio/espejo/validaciones";
 import { ApiError } from "../error";
 
 /**
@@ -52,9 +53,12 @@ export async function guardarPerfil(db: SupabaseClient, userId: string, cuerpo: 
   const nombre = cuerpo.nombre.trim();
   const apellido = cuerpo.apellido.trim();
   if (!nombre || !apellido) throw falla("El nombre y apellido son obligatorios.");
+  const telefono = cuerpo.telefono ? ordenarTelefono(cuerpo.telefono) : "";
+  const problemaDeTelefono = errorDeTelefono(telefono);
+  if (problemaDeTelefono) throw falla(problemaDeTelefono);
   const r = await db
     .from("profiles")
-    .update({ first_name: nombre, last_name: apellido, phone: cuerpo.telefono?.trim() || null })
+    .update({ first_name: nombre, last_name: apellido, phone: telefono || null })
     .eq("id", userId)
     .select("id");
   if (r.error) throw base("guardar tu perfil");

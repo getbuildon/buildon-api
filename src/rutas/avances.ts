@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { ApiError } from "../error";
+import { avisoDeFaltantes, subtareasQueFaltan } from "../dominio/reglasDeSubtareas";
 import { asignacionesDeLaObra } from "../paginado";
 
 /**
@@ -95,7 +96,7 @@ export async function guardarAvance(
   const [rubro, tareas, unidades, asignaciones, previos] = await Promise.all([
     db.from("rubros").select("id").eq("id", cuerpo.rubroId).eq("project_id", obra).maybeSingle(),
     db.from("rubro_tasks").select("id, rubro_id").eq("project_id", obra).in("id", tareasPedidas),
-    db.from("project_units").select("id, floor_id").eq("project_id", obra).in("id", unidadesPedidas),
+    db.from("project_units").select("id, floor_id, code").eq("project_id", obra).in("id", unidadesPedidas),
     asignacionesDeLaObra(db, obra),
     db
       .from("progress_entries")
@@ -139,9 +140,30 @@ export async function guardarAvance(
     if (estaCerrada(f.status as string, f.progress_state as string)) cerradas.add(clave);
   }
 
+  const aGuardar = pares.filter((p) => !existentes.has(p.avanceId) && !cerradas.has(`${p.unidadId}:${p.tarea.tareaId}`));
+
+  // «Completado» solo con todas las subtareas hechas en ese local.
+  const aCompletar = aGuardar.filter((p) => p.tarea.estado === "completed");
+  if (aCompletar.length > 0) {
+    const faltan = await subtareasQueFaltan(
+      db,
+      obra,
+      aCompletar.map((p) => ({ unidad: p.unidadId, tarea: p.tarea.tareaId })),
+    );
+    if (faltan.size > 0) {
+      const codigoDe = new Map(filasDeUnidades.map((u) => [u.id as string, (u.code as string | null) ?? null]));
+      const locales = [...new Set(aCompletar.filter((p) => faltan.has(`${p.unidadId}:${p.tarea.tareaId}`)).map((p) => p.unidadId))];
+      const nombres = locales.map((u) => codigoDe.get(u) ?? "sin código");
+      throw new ApiError(
+        409,
+        "subtareas_pendientes",
+        `Faltan subtareas en ${locales.length === 1 ? "el local" : "los locales"} ${nombres.join(", ")}. Para completar una tarea, tienen que estar todas hechas.`,
+      );
+    }
+  }
+
   const hora = horaDeCarga(cuerpo.hechoEn, ahora);
-  const filas = pares
-    .filter((p) => !existentes.has(p.avanceId) && !cerradas.has(`${p.unidadId}:${p.tarea.tareaId}`))
+  const filas = aGuardar
     .map((p) => ({
       id: p.avanceId,
       project_id: obra,
@@ -219,7 +241,13 @@ export async function cambiarEstado(
   obra: string,
   userId: string,
   avanceId: string,
-  cuerpo: { nuevoId: string; hechoEn: string; estado: "completed" | "in_progress" | "blocked"; comentario: string | null },
+  cuerpo: {
+    nuevoId: string;
+    hechoEn: string;
+    estado: "completed" | "in_progress" | "blocked";
+    comentario: string | null;
+    subtareas?: { id: string; subtareaId: string; hecha: boolean }[];
+  },
   acceso: { unidades: string[] | null; puedeCertificar: boolean },
   ahora: Date,
 ): Promise<{ avanceId: string }> {
@@ -256,6 +284,59 @@ export async function cambiarEstado(
     throw falla("La tarea no está asignada a esta unidad.");
   }
 
+  // Las subtareas se marcan con el cambio de estado, y solo hacia «En proceso» o «Completado».
+  const tildes = cuerpo.subtareas ?? [];
+  if (tildes.length > 0) {
+    if (cuerpo.estado === "blocked") throw falla("Con la tarea bloqueada no se pueden marcar subtareas.");
+    const deLaTarea = await db
+      .from("rubro_subtasks")
+      .select("id")
+      .eq("project_id", obra)
+      .eq("task_id", e.task_id)
+      .in("id", [...new Set(tildes.map((t) => t.subtareaId))]);
+    if (deLaTarea.error) throw new ApiError(502, "base", "No pudimos guardar el cambio. Probá de nuevo.");
+    const validas = new Set((deLaTarea.data ?? []).map((f) => f.id as string));
+    if (tildes.some((t) => !validas.has(t.subtareaId))) throw falla("Una de las subtareas ya no existe. Volvé a abrir la tarea.");
+  }
+  const nuevosTildes = tildes.map((t) => ({
+    unit_id: e.unit_id as string,
+    subtask_id: t.subtareaId,
+    progress_state: t.hecha ? "completed" : "pending",
+  }));
+
+  // «Completado» solo con todas las subtareas hechas (contando las de este cambio). Si ya
+  // estaba completada, se puede volver a guardar igual (por ejemplo, para sumar un comentario).
+  if (cuerpo.estado === "completed") {
+    const actual = ((ultimo.data ?? []) as { task_id: string; status: string; progress_state: string }[]).find((a) => a.task_id === e.task_id);
+    const yaCompleta = actual ? actual.progress_state === "completed" || actual.status === "approved" : false;
+    if (!yaCompleta) {
+      const par = { unidad: e.unit_id as string, tarea: e.task_id as string };
+      const faltan = (await subtareasQueFaltan(db, obra, [par], nuevosTildes)).get(`${par.unidad}:${par.tarea}`);
+      if (faltan) throw new ApiError(409, "subtareas_pendientes", avisoDeFaltantes(faltan));
+    }
+  }
+
+  const hora = horaDeCarga(cuerpo.hechoEn, ahora);
+  // Primero las subtareas: si el envío se corta antes del avance, al repetirlo se guarda todo.
+  // Llevan la misma hora que el avance: así el historial las muestra como parte del cambio.
+  if (tildes.length > 0) {
+    const r = await db.from("subtask_progress_entries").upsert(
+      tildes.map((t) => ({
+        id: t.id,
+        project_id: obra,
+        unit_id: e.unit_id,
+        task_id: e.task_id,
+        subtask_id: t.subtareaId,
+        status: "submitted",
+        progress_state: t.hecha ? "completed" : "pending",
+        created_by: userId,
+        created_at: hora,
+      })),
+      { onConflict: "id", ignoreDuplicates: true },
+    );
+    if (r.error) throw new ApiError(502, "base", "No pudimos guardar el cambio. Probá de nuevo.");
+  }
+
   const insertado = await db.from("progress_entries").upsert(
     {
       id: cuerpo.nuevoId,
@@ -267,7 +348,7 @@ export async function cambiarEstado(
       created_by: userId,
       ...ESTADO_EN_LA_BASE[cuerpo.estado],
       comment: cuerpo.comentario?.trim() || null,
-      submitted_at: horaDeCarga(cuerpo.hechoEn, ahora),
+      submitted_at: hora,
     },
     { onConflict: "id", ignoreDuplicates: true },
   );

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { cargarCatalogo, SLUG_ROL_CLIENTE, type CatalogoDeObra } from "../dominio/catalogo";
 import { cuposDeClientes, faltaLugarDeCliente, type ResumenDeCuposDeClientes } from "../dominio/cupos";
 import { opcionesDeUnidades, unidadesPorId, type FilaDePiso, type FilaDeUnidad, type OpcionDeUnidad } from "../dominio/etiquetas";
+import { errorDeMail, errorDeTelefono, ordenarMail, ordenarTelefono } from "../dominio/espejo/validaciones";
 import { ApiError } from "../error";
 import { clienteActivoEnObra, despacharInvitacion, extrasDeInvitacion, invitacionPendientePorMail } from "../invitaciones";
 import type { ContextoDeObra } from "./equipo";
@@ -37,6 +38,14 @@ export type InvitacionDeCliente = {
 
 const base = (que: string) => new ApiError(502, "base", `No pudimos ${que}. Probá de nuevo.`);
 const falla = (mensaje: string) => new ApiError(400, "invalido", mensaje);
+
+/** Las mismas reglas que la pantalla (lib/validaciones de la app): correo y teléfono. */
+function exigirContacto(datos: { email?: string; phone: string | null }) {
+  const problema = (datos.email !== undefined ? errorDeMail(datos.email) : undefined) ?? errorDeTelefono(datos.phone);
+  if (problema) throw falla(problema);
+}
+
+const telefonoOrdenado = (phone: string | null) => (phone ? ordenarTelefono(phone) : "") || null;
 const choque = (mensaje: string) => new ApiError(409, "ocupada", mensaje);
 /** La tabla client_invitation_units todavía no existe en esa base: la app lo deja pasar. */
 const sinTabla = (error: { code?: string } | null) => error?.code === "42P01";
@@ -254,7 +263,8 @@ export const cuerpoDeCliente = z.object({ firstName: texto, lastName: texto, pho
 /** Espejo de addProjectClientInvitation: invita (o reinvita) a un cliente con sus unidades. */
 export async function invitarCliente(c: ContextoDeObra, datos: z.infer<typeof cuerpoDeInvitacionDeCliente>) {
   const { db, servicio, env, obra, userId } = c;
-  const email = datos.email.trim().toLowerCase();
+  exigirContacto(datos);
+  const email = ordenarMail(datos.email);
 
   if (await clienteActivoEnObra(servicio, obra, email)) throw new ApiError(409, "ya_esta", "Ese correo ya está registrado como cliente.");
   const pendiente = await invitacionPendientePorMail(servicio, obra, email);
@@ -271,7 +281,7 @@ export async function invitarCliente(c: ContextoDeObra, datos: z.infer<typeof cu
 
   const roleId = cat.idDeRol.Cliente;
   const userTypeId = cat.idDeTipo.Cliente;
-  const ficha = { first_name: datos.firstName.trim(), last_name: datos.lastName.trim(), phone: datos.phone?.trim() || null };
+  const ficha = { first_name: datos.firstName.trim(), last_name: datos.lastName.trim(), phone: telefonoOrdenado(datos.phone) };
 
   if (pendiente) {
     const r = await servicio
@@ -343,15 +353,16 @@ export async function invitarCliente(c: ContextoDeObra, datos: z.infer<typeof cu
 /** Espejo de updateProjectClientInvitation: corrige los datos y las unidades de una invitación pendiente. */
 export async function editarInvitacionDeCliente(c: ContextoDeObra, invitacionId: string, datos: z.infer<typeof cuerpoDeInvitacionDeCliente>) {
   const { db, servicio, obra } = c;
+  exigirContacto(datos);
   await validarUnidades(servicio, obra, datos.unitIds, undefined, invitacionId);
 
   const { data: inv, error } = await db
     .from("project_invitations")
     .update({
-      email: datos.email.trim().toLowerCase(),
+      email: ordenarMail(datos.email),
       first_name: datos.firstName.trim(),
       last_name: datos.lastName.trim(),
-      phone: datos.phone?.trim() || null,
+      phone: telefonoOrdenado(datos.phone),
     })
     .eq("id", invitacionId)
     .eq("project_id", obra)
@@ -373,11 +384,12 @@ export async function editarInvitacionDeCliente(c: ContextoDeObra, invitacionId:
 /** Espejo de updateProjectClient: corrige la ficha y las unidades de un cliente. */
 export async function editarCliente(c: ContextoDeObra, clienteId: string, datos: z.infer<typeof cuerpoDeCliente>) {
   const { servicio, obra } = c;
+  exigirContacto(datos);
   await validarUnidades(servicio, obra, datos.unitIds, clienteId);
 
   const r = await servicio
     .from("project_members")
-    .update({ first_name: datos.firstName.trim(), last_name: datos.lastName.trim(), phone: datos.phone?.trim() || null })
+    .update({ first_name: datos.firstName.trim(), last_name: datos.lastName.trim(), phone: telefonoOrdenado(datos.phone) })
     .eq("project_id", obra)
     .eq("user_id", clienteId)
     .eq("is_active", true);

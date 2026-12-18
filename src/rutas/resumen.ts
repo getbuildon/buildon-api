@@ -1,9 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  calcularResumen,
   type AvanceDeTarea,
+  type EntradaDelResumen,
   type PisoDeLaBase,
-  type ResumenDeObra,
   type UnidadDeLaBase,
 } from "../dominio/resumen";
 import type { Rubro, Tarea } from "../dominio/progreso";
@@ -11,16 +10,14 @@ import { ApiError } from "../error";
 import { asignacionesDeLaObra, todasLasFilas, ultimosAvances } from "../paginado";
 
 /**
- * Lee el resumen de una obra con el token de la persona: la RLS de la base decide qué
- * filas ve, igual que la pantalla de hoy. Quien llama ya comprobó que puede ver el
- * Dashboard y le pasa qué unidades puede ver (null = todas).
+ * Las filas del resumen de una obra, sin armar (lo arma calcularResumen). Se leen con el
+ * token de la persona: la RLS decide qué filas ve. No dependen de los permisos, así que se
+ * leen mientras se revisa el acceso a la obra; quien llama pasa qué unidades puede ver.
  */
-export async function leerResumenDeObra(
+export async function leerFilasDelResumen(
   db: SupabaseClient,
   obra: string,
-  unidadesPermitidas: string[] | null,
-  ahora: Date,
-): Promise<ResumenDeObra> {
+): Promise<Omit<EntradaDelResumen, "unidadesPermitidas" | "ahora">> {
   const [obraFila, pisos, unidades, rubros, tareas, asignaciones, avances] = await Promise.all([
     db.from("projects").select("start_date, end_date, estimated_end_date").eq("id", obra).maybeSingle(),
     db.from("project_floors").select("id, name, identifier, sort_order").eq("project_id", obra).order("sort_order"),
@@ -44,15 +41,13 @@ export async function leerResumenDeObra(
     tareasPorUnidad.set(fila.unit_id, [...(tareasPorUnidad.get(fila.unit_id) ?? []), fila.rubro_task_id]);
   }
 
-  return calcularResumen({
+  return {
     pisos: (pisos.data ?? []) as PisoDeLaBase[],
     unidades: (unidades.data ?? []) as UnidadDeLaBase[],
     rubros: (rubros.data ?? []) as Rubro[],
     tareas: tareas,
     tareasPorUnidad,
     avances: avances,
-    unidadesPermitidas,
-    ahora,
     // Si no se pudieron leer las fechas, el resumen sale igual, sin curva.
     fechas: obraFila.data
       ? {
@@ -60,5 +55,5 @@ export async function leerResumenDeObra(
           fin: ((obraFila.data.estimated_end_date ?? obraFila.data.end_date) as string | null) ?? null,
         }
       : undefined,
-  });
+  };
 }

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { ApiError } from "../error";
+import { estaEnProceso, ultimoEstadoPorPar } from "../dominio/reglasDeSubtareas";
 import { horaDeCarga } from "./avances";
 
 /**
@@ -65,7 +66,10 @@ export async function leerSubtareasDelLocal(
   };
 }
 
-/** Guarda tildes y destildes. Cada subtarea tiene que ser de esa tarea y de esta obra. */
+/**
+ * Guarda tildes y destildes. Cada subtarea tiene que ser de esa tarea y de esta obra, y la
+ * tarea tiene que estar «En proceso» en ese local (completada, bloqueada o sin empezar, no).
+ */
 export async function guardarSubtareas(
   db: SupabaseClient,
   obra: string,
@@ -87,8 +91,27 @@ export async function guardarSubtareas(
     }
   }
 
+  // Un envío repetido (se cortó la señal) vale aunque la tarea ya haya cambiado de estado.
+  const yaEstan = await db.from("subtask_progress_entries").select("id").eq("project_id", obra).in("id", cuerpo.tildes.map((t) => t.id));
+  if (yaEstan.error) throw base("leer las subtareas");
+  const existentes = new Set((yaEstan.data ?? []).map((f) => f.id as string));
+  const nuevos = cuerpo.tildes.filter((t) => !existentes.has(t.id));
+  if (nuevos.length === 0) return { guardados: cuerpo.tildes.length };
+
+  const estados = await ultimoEstadoPorPar(
+    db,
+    obra,
+    nuevos.map((t) => ({ unidad: t.unidadId, tarea: t.tareaId })),
+  );
+  for (const t of nuevos) {
+    const e = estados.get(`${t.unidadId}:${t.tareaId}`);
+    if (!e || !estaEnProceso(e.status, e.progress_state)) {
+      throw new ApiError(409, "no_en_proceso", "Para marcar subtareas, la tarea tiene que estar En proceso.");
+    }
+  }
+
   const hora = horaDeCarga(cuerpo.hechoEn, ahora);
-  const filas = cuerpo.tildes.map((t) => ({
+  const filas = nuevos.map((t) => ({
     id: t.id,
     project_id: obra,
     unit_id: t.unidadId,
@@ -105,5 +128,5 @@ export async function guardarSubtareas(
     console.error("guardar subtareas", r.error);
     throw base("guardar las subtareas");
   }
-  return { guardados: filas.length };
+  return { guardados: cuerpo.tildes.length };
 }

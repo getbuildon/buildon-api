@@ -9,20 +9,41 @@ const A_LA_VEZ = 3;
  * Todas las filas de una consulta, de a páginas. Sin esto la base corta en 1000 sin avisar:
  * una obra con 30 unidades y 40 tareas ya se pasa. La consulta tiene que venir ordenada por
  * algo único, para que las páginas no se pisen.
+ *
+ * `contar` (opcional) cuenta las filas junto con la primera página: así se sabe enseguida
+ * cuántas páginas faltan y se piden todas juntas, en vez de descubrirlo de a tandas (y de
+ * pedir páginas vacías cuando hay justo 1000, 2000…).
  */
 export async function todasLasFilas<T>(
   pagina: (desde: number, hasta: number) => PromiseLike<{ data: unknown; error: unknown }>,
   que: string,
+  contar?: () => PromiseLike<{ count: number | null; error: unknown }>,
 ): Promise<T[]> {
   const leer = async (n: number) => {
     const { data, error } = await pagina(n * POR_PAGINA, (n + 1) * POR_PAGINA - 1);
     if (error) throw new ApiError(502, "base", `No pudimos leer ${que}. Probá de nuevo.`);
     return (data ?? []) as T[];
   };
-  // Casi siempre alcanza con la primera; si vino llena, las que siguen van de a varias juntas.
-  const filas = await leer(0);
+  // Casi siempre alcanza con la primera. Si vino llena: con conteo, el resto de una; sin conteo, de a tandas.
+  const [filas, total] = await Promise.all([
+    leer(0),
+    // Si el conteo falla, se sigue como sin conteo.
+    contar ? Promise.resolve(contar()).then((r) => (r.error ? null : r.count), () => null) : Promise.resolve(null),
+  ]);
   if (filas.length < POR_PAGINA) return filas;
-  for (let n = 1; ; n += A_LA_VEZ) {
+  let n = 1;
+  if (total != null) {
+    const paginas = Math.ceil(total / POR_PAGINA);
+    if (paginas > 1) {
+      const tandas = await Promise.all(Array.from({ length: paginas - 1 }, (_, i) => leer(1 + i)));
+      for (const tanda of tandas) for (const fila of tanda) filas.push(fila);
+    }
+    // Ya están todas las contadas. Solo si se agregaron filas entre el conteo y las páginas y la
+    // última vino llena puede haber más: ahí se sigue de a tandas.
+    if (filas.length <= total || filas.length < Math.max(paginas, 1) * POR_PAGINA) return filas;
+    n = Math.max(paginas, 1);
+  }
+  for (; ; n += A_LA_VEZ) {
     const tandas = await Promise.all(Array.from({ length: A_LA_VEZ }, (_, i) => leer(n + i)));
     for (const tanda of tandas) for (const fila of tanda) filas.push(fila);
     if (tandas[A_LA_VEZ - 1].length < POR_PAGINA) return filas;
@@ -34,6 +55,8 @@ export function asignacionesDeLaObra(db: SupabaseClient, obra: string) {
   return todasLasFilas<{ unit_id: string; rubro_task_id: string }>(
     (d, h) => db.from("unit_task_assignments").select("unit_id, rubro_task_id").eq("project_id", obra).order("unit_id").order("rubro_task_id").range(d, h),
     "las tareas asignadas",
+    // Una obra mediana ya tiene más de 1000: contarlas ahorra una vuelta a la base.
+    () => db.from("unit_task_assignments").select("unit_id", { count: "exact", head: true }).eq("project_id", obra),
   );
 }
 
