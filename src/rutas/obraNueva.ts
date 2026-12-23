@@ -455,7 +455,7 @@ export async function crearObra(c: ContextoDePersona, cuerpo: z.infer<typeof cue
     for (const tanda of enTandas(lista)) {
       const r = await db.from(tabla).insert(tanda);
       if (!r.error) continue;
-      if (r.error.code === "23505" && tabla === "project_units") throw falla("Ya existe otra unidad con ese código en el proyecto.");
+      if (r.error.code === "23505" && tabla === "project_units") throw falla("Ya existe otro local con ese código en el proyecto.");
       console.error("crear obra", tabla, r.error);
       throw base(`guardar ${que}`);
     }

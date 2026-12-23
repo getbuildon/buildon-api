@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { ApiError } from "../error";
 import { avisoDeFaltantes, subtareasQueFaltan } from "../dominio/reglasDeSubtareas";
-import { asignacionesDeLaObra } from "../paginado";
+import { asignacionesDeLaObra, todasLasFilas } from "../paginado";
 
 /**
  * Cargar avance: espejo de saveCargarAvance y registerProgressAttachments de la app
@@ -26,7 +26,20 @@ export const cuerpoDeAvance = z.object({
         tareaId: uuid,
         estado: z.enum(["completed", "in_progress", "blocked"]),
         comentario: z.string().max(2000).nullable(),
-        unidades: z.array(z.object({ unidadId: uuid, avanceId: uuid })).min(1).max(200),
+        unidades: z
+          .array(
+            z.object({
+              unidadId: uuid,
+              avanceId: uuid,
+              /** Subtareas que se marcan o desmarcan en esta unidad junto con el avance (no con «Bloqueado»). */
+              subtareas: z
+                .array(z.object({ id: uuid, subtareaId: uuid, hecha: z.boolean() }))
+                .max(200)
+                .optional(),
+            }),
+          )
+          .min(1)
+          .max(200),
       }),
     )
     .min(1)
@@ -142,13 +155,35 @@ export async function guardarAvance(
 
   const aGuardar = pares.filter((p) => !existentes.has(p.avanceId) && !cerradas.has(`${p.unidadId}:${p.tarea.tareaId}`));
 
-  // «Completado» solo con todas las subtareas hechas en ese local.
+  // Las subtareas se marcan junto con el avance, y solo hacia «En proceso» o «Completado».
+  const tildes = aGuardar.flatMap((p) => (p.subtareas ?? []).map((s) => ({ ...s, unidadId: p.unidadId, tarea: p.tarea })));
+  if (tildes.length > 0) {
+    if (tildes.some((t) => t.tarea.estado === "blocked")) throw falla("Con la tarea bloqueada no se pueden marcar subtareas.");
+    const deLasTareas = await todasLasFilas<{ id: string; task_id: string }>(
+      (d, h) =>
+        db
+          .from("rubro_subtasks")
+          .select("id, task_id")
+          .eq("project_id", obra)
+          .in("task_id", [...new Set(tildes.map((t) => t.tarea.tareaId))])
+          .order("id")
+          .range(d, h),
+      "las subtareas",
+    );
+    const tareaDe = new Map(deLasTareas.map((s) => [s.id, s.task_id]));
+    if (tildes.some((t) => tareaDe.get(t.subtareaId) !== t.tarea.tareaId)) {
+      throw falla("Una de las subtareas ya no existe. Volvé a abrir la tarea.");
+    }
+  }
+
+  // «Completado» solo con todas las subtareas hechas en ese local (contando las de este envío).
   const aCompletar = aGuardar.filter((p) => p.tarea.estado === "completed");
   if (aCompletar.length > 0) {
     const faltan = await subtareasQueFaltan(
       db,
       obra,
       aCompletar.map((p) => ({ unidad: p.unidadId, tarea: p.tarea.tareaId })),
+      tildes.map((t) => ({ unit_id: t.unidadId, subtask_id: t.subtareaId, progress_state: t.hecha ? "completed" : "pending" })),
     );
     if (faltan.size > 0) {
       const codigoDe = new Map(filasDeUnidades.map((u) => [u.id as string, (u.code as string | null) ?? null]));
@@ -179,6 +214,26 @@ export async function guardarAvance(
 
   if (filas.length === 0 && existentes.size === 0) {
     throw falla("Las tareas seleccionadas ya están completadas para estas unidades.");
+  }
+
+  // Primero las subtareas: si el envío se corta antes del avance, al repetirlo se guarda todo.
+  // Llevan la misma hora que el avance: así el historial las muestra como parte de la carga.
+  if (tildes.length > 0) {
+    const r = await db.from("subtask_progress_entries").upsert(
+      tildes.map((t) => ({
+        id: t.id,
+        project_id: obra,
+        unit_id: t.unidadId,
+        task_id: t.tarea.tareaId,
+        subtask_id: t.subtareaId,
+        status: "submitted",
+        progress_state: t.hecha ? "completed" : "pending",
+        created_by: userId,
+        created_at: hora,
+      })),
+      { onConflict: "id", ignoreDuplicates: true },
+    );
+    if (r.error) throw new ApiError(502, "base", "No pudimos guardar el avance. Probá de nuevo.");
   }
 
   if (filas.length > 0) {
@@ -265,7 +320,7 @@ export async function cambiarEstado(
   const e = base.data;
   if (!e || !e.unit_id || !e.task_id || !e.floor_id) throw new ApiError(404, "no_existe", "Avance no encontrado.");
   if (acceso.unidades !== null && !acceso.unidades.includes(e.unit_id as string)) {
-    throw new ApiError(403, "sin_permiso", "No tenés permiso para editar tareas de esta unidad.");
+    throw new ApiError(403, "sin_permiso", "No tenés permiso para editar tareas de este local.");
   }
 
   const [ultimo, asignaciones] = await Promise.all([

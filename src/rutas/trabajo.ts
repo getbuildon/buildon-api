@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ApiError } from "../error";
-import { asignacionesDeLaObra, conteosDeSubtareas, ultimosAvances } from "../paginado";
+import { asignacionesDeLaObra, subtareasDeLaObra, ultimosAvances } from "../paginado";
 
 /**
  * Las filas que necesita Trabajo diario (lista de trabajos y «Cargar avance»), tal cual
@@ -19,8 +19,8 @@ export async function leerTrabajoDeObra(db: SupabaseClient, obra: string) {
       .order("sort_order"),
     asignacionesDeLaObra(db, obra),
     ultimosAvances(db, { p_project_id: obra }),
-    // «3 de 5» en cada fila: llega contado, sin traer los tildes.
-    conteosDeSubtareas(db, obra),
+    // «3 de 5» en cada fila, y la lista para tildar en «Cargar avance».
+    subtareasDeLaObra(db, obra),
   ]);
   if (pisos.error || unidades.error || grupos.error) {
     throw new ApiError(502, "base", "No pudimos leer el trabajo de la obra. Probá de nuevo.");

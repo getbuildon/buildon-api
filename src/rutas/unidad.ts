@@ -19,7 +19,7 @@ export function puedeVerUnidad(acceso: AccesoAObra, unidad: string): boolean {
 const uno = <T>(valor: T | T[] | null | undefined): T | null => (Array.isArray(valor) ? (valor[0] ?? null) : (valor ?? null));
 
 export async function leerDetalleDeUnidad(db: SupabaseClient, servicio: SupabaseClient, obra: string, unidadId: string, acceso: AccesoAObra) {
-  if (!puedeVerUnidad(acceso, unidadId)) throw new ApiError(404, "no_existe", "No encontramos esa unidad o no tenés acceso.");
+  if (!puedeVerUnidad(acceso, unidadId)) throw new ApiError(404, "no_existe", "No encontramos ese local o no tenés acceso.");
   const [unidad, asignaciones, grupos, avances] = await Promise.all([
     db
       .from("project_units")
@@ -36,11 +36,11 @@ export async function leerDetalleDeUnidad(db: SupabaseClient, servicio: Supabase
     ultimosAvances(db, { p_project_id: obra, p_unit_id: unidadId }),
   ]);
   if (unidad.error || grupos.error) {
-    throw new ApiError(502, "base", "No pudimos leer la unidad. Probá de nuevo.");
+    throw new ApiError(502, "base", "No pudimos leer el local. Probá de nuevo.");
   }
   const fila = unidad.data;
   const piso = uno(fila?.project_floors as unknown as { id: string; name: string; identifier: string | null } | null);
-  if (!fila || !piso) throw new ApiError(404, "no_existe", "No encontramos esa unidad o no tenés acceso.");
+  if (!fila || !piso) throw new ApiError(404, "no_existe", "No encontramos ese local o no tenés acceso.");
 
   const filas = avances.map((a) => ({
     id: a.id as string,
@@ -61,7 +61,7 @@ export async function leerDetalleDeUnidad(db: SupabaseClient, servicio: Supabase
         .eq("decision", "approved")
         .order("validated_at", { ascending: false })
     : { data: [], error: null };
-  if (validaciones.error) throw new ApiError(502, "base", "No pudimos leer la unidad. Probá de nuevo.");
+  if (validaciones.error) throw new ApiError(502, "base", "No pudimos leer el local. Probá de nuevo.");
   const filasDeValidaciones = (validaciones.data ?? []) as { progress_entry_id: string; validated_at: string; validated_by: string }[];
 
   const porUnidad: Record<string, string[]> = {};

@@ -177,7 +177,7 @@ describe("correos (espejo de lib/email)", () => {
     });
     expect(c.rows.slice(5)).toEqual([
       { label: "Superficie permitida por el plan", value: "1.000 m²" },
-      { label: "Suma de unidades configuradas", value: "1.250,5 m²" },
+      { label: "Suma de locales configurados", value: "1.250,5 m²" },
       { label: "Excedente", value: "250,5 m²" },
       { label: "Comentarios", value: "urgente" },
     ]);

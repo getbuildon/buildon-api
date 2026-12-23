@@ -198,7 +198,7 @@ export function correoDePedidoDeMejora(p: PedidoDeMejora) {
       rows: [
         ...encabezado,
         { label: "Superficie permitida por el plan", value: m2(p.planSurfaceMaxM2) },
-        { label: "Suma de unidades configuradas", value: m2(p.unitsSurfaceM2) },
+        { label: "Suma de locales configurados", value: m2(p.unitsSurfaceM2) },
         { label: "Excedente", value: m2(p.unitsSurfaceM2 - p.planSurfaceMaxM2) },
         { label: "Comentarios", value: p.comments?.trim() || "—" },
       ],

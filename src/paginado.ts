@@ -88,26 +88,54 @@ export function enTandas<T>(lista: T[], tamano = POR_PAGINA): T[][] {
   return tandas;
 }
 
-/** Cuántas subtareas tiene cada tarea y cuántas hay hechas por (unidad, tarea). Ya contado en la base. */
-export async function conteosDeSubtareas(db: SupabaseClient, obra: string, unidad?: string) {
-  const [subtareas, hechas] = await Promise.all([
-    todasLasFilas<{ task_id: string }>(
-      (d, h) => db.from("rubro_subtasks").select("task_id").eq("project_id", obra).order("id").range(d, h),
+/**
+ * Las subtareas de la obra para Trabajo diario y «Cargar avance»:
+ * - `totales` y `hechas`: cuántas tiene cada tarea y cuántas hay hechas por `unidad:tarea` (contado en la base);
+ * - `lista`: los nombres, en orden, por tarea;
+ * - `marcadas`: cuáles están hechas, solo donde hay algunas y no todas (si están todas, alcanza con el conteo).
+ */
+export async function subtareasDeLaObra(db: SupabaseClient, obra: string) {
+  const [subtareas, conteos] = await Promise.all([
+    todasLasFilas<{ id: string; task_id: string; name: string }>(
+      (d, h) => db.from("rubro_subtasks").select("id, task_id, name").eq("project_id", obra).order("sort_order").order("id").range(d, h),
       "las subtareas",
     ),
     todasLasFilas<{ unit_id: string; task_id: string; completed: number }>(
-      (d, h) =>
-        db
-          .rpc("subtask_counts", unidad ? { p_project_id: obra, p_unit_id: unidad } : { p_project_id: obra })
-          .order("unit_id")
-          .order("task_id")
-          .range(d, h),
+      (d, h) => db.rpc("subtask_counts", { p_project_id: obra }).order("unit_id").order("task_id").range(d, h),
       "las subtareas",
     ),
   ]);
   const totales: Record<string, number> = {};
-  for (const s of subtareas) totales[s.task_id] = (totales[s.task_id] ?? 0) + 1;
-  const hechasPorPar: Record<string, number> = {};
-  for (const fila of hechas) if (fila.completed > 0) hechasPorPar[`${fila.unit_id}:${fila.task_id}`] = fila.completed;
-  return { totales, hechas: hechasPorPar };
+  const lista: Record<string, { id: string; name: string }[]> = {};
+  for (const s of subtareas) {
+    totales[s.task_id] = (totales[s.task_id] ?? 0) + 1;
+    (lista[s.task_id] ??= []).push({ id: s.id, name: s.name });
+  }
+  const hechas: Record<string, number> = {};
+  const aMedias = new Set<string>();
+  for (const fila of conteos) {
+    if (fila.completed === 0) continue;
+    const par = `${fila.unit_id}:${fila.task_id}`;
+    hechas[par] = fila.completed;
+    if (fila.completed < (totales[fila.task_id] ?? 0)) aMedias.add(par);
+  }
+  const marcadas: Record<string, string[]> = {};
+  if (aMedias.size > 0) {
+    const tildes = await todasLasFilas<{ unit_id: string; task_id: string; subtask_id: string }>(
+      (d, h) =>
+        db
+          .rpc("latest_subtask_entries", { p_project_id: obra })
+          .select("unit_id, task_id, subtask_id")
+          .eq("progress_state", "completed")
+          .order("unit_id")
+          .order("subtask_id")
+          .range(d, h),
+      "las subtareas",
+    );
+    for (const t of tildes) {
+      const par = `${t.unit_id}:${t.task_id}`;
+      if (aMedias.has(par)) (marcadas[par] ??= []).push(t.subtask_id);
+    }
+  }
+  return { totales, hechas, lista, marcadas };
 }
